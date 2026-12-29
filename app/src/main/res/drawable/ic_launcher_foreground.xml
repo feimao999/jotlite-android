@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clean notebook card -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,27 C34,24.24 36.24,22 39,22 L69,22 C71.76,22 74,24.24 74,27 L74,81 C74,83.76 71.76,86 69,86 L39,86 C36.24,86 34,83.76 34,81 Z" />
+    <!-- Note lines in JotLite blue -->
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M42,36 L66,36 A2,2 0 0,1 66,40 L42,40 A2,2 0 0,1 42,36 Z" />
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M42,48 L66,48 A2,2 0 0,1 66,52 L42,52 A2,2 0 0,1 42,48 Z" />
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M42,60 L56,60 A2,2 0 0,1 56,64 L42,64 A2,2 0 0,1 42,60 Z" />
+    <!-- Checkmark accent -->
+    <path
+        android:fillColor="#1D4ED8"
+        android:pathData="M59.5,73.5 L55.2,69.2 L57.6,66.8 L59.5,68.7 L65.8,62.4 L68.2,64.8 Z" />
+</vector>
