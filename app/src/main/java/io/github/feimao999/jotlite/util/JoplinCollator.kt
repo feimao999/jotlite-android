@@ -3,6 +3,7 @@ package io.github.feimao999.jotlite.util
 import android.icu.text.Collator
 import android.icu.text.RuleBasedCollator
 import android.icu.util.ULocale
+import android.os.Build
 import io.github.feimao999.jotlite.model.FolderSummary
 import io.github.feimao999.jotlite.model.NoteSortOption
 import io.github.feimao999.jotlite.model.NoteSummary
@@ -15,8 +16,8 @@ object JoplinCollator {
     private val threadLocalCollator = ThreadLocal.withInitial<Collator> {
         Collator.getInstance(ULocale.SIMPLIFIED_CHINESE).apply {
             strength = Collator.SECONDARY
-            if (this is RuleBasedCollator) {
-                isNumericCollation = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && this is RuleBasedCollator) {
+                setNumericCollation(true)
             }
         }
     }
