@@ -34,6 +34,9 @@ object NativeBridge {
     @Volatile
     private var initialized = false
 
+    val isInitialized: Boolean
+        get() = initialized
+
     private val eventListener = object : NativeEventListener {
         override fun onRuntimeEvent(eventJson: String) {
             runCatching {
@@ -43,6 +46,14 @@ object NativeBridge {
             }
         }
     }
+
+    @Keep
+    @JvmStatic
+    private external fun nativeIsVaultLocked(dataDir: String): Boolean
+
+    @Keep
+    @JvmStatic
+    private external fun nativeUnlockVault(dataDir: String, passphrase: String): String
 
     @Keep
     @JvmStatic
@@ -59,6 +70,17 @@ object NativeBridge {
     @Keep
     @JvmStatic
     private external fun nativeShutdown()
+
+    suspend fun isVaultLocked(dataDir: File): Boolean = withContext(Dispatchers.IO) {
+        dataDir.mkdirs()
+        nativeIsVaultLocked(dataDir.absolutePath)
+    }
+
+    suspend fun unlockVault(dataDir: File, passphrase: String) = withContext(Dispatchers.IO) {
+        dataDir.mkdirs()
+        val raw = nativeUnlockVault(dataDir.absolutePath, passphrase)
+        unwrapEnvelope(raw)
+    }
 
     suspend fun ensureInitialized(dataDir: File) = withContext(Dispatchers.IO) {
         if (initialized) return@withContext
@@ -90,10 +112,21 @@ object NativeBridge {
         return json.decodeFromJsonElement(kotlinx.serialization.serializer<T>(), elem)
     }
 
+    suspend fun sealAndShutdown() = withContext(Dispatchers.IO) {
+        synchronized(this@NativeBridge) {
+            if (initialized) {
+                runCatching { nativeShutdown() }
+                initialized = false
+            }
+        }
+    }
+
     fun shutdown() {
-        if (initialized) {
-            runCatching { nativeShutdown() }
-            initialized = false
+        synchronized(this) {
+            if (initialized) {
+                runCatching { nativeShutdown() }
+                initialized = false
+            }
         }
     }
 

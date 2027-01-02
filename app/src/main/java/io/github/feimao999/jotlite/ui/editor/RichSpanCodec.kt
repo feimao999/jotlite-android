@@ -20,13 +20,15 @@ import io.github.feimao999.jotlite.ui.theme.JotExtraColors
  * - `==highlight==` and `<mark>...</mark>`
  * - `++underline++` and `<u>...</u>` / `<ins>...</ins>`
  * - `~~strikethrough~~`
+ * - `^superscript^` and `<sup>...</sup>`
+ * - `~subscript~` and `<sub>...</sub>`
+ * - `[[WikiLink]]` and `[[Target|Alias]]`
+ * - `[^footnote]` inline reference
+ * - `$inline math$`
  * - `` `inline code` ``
  * - `[label](url)` links (annotated with tag `"URL"`)
  * - `<br>` / `<br/>` -> `\n`
  * - `&nbsp;` -> `\u00A0`
- *
- * Guarantee: Serializing a `RichInlineBuffer` back to Markdown coalesces adjacent runs of identical
- * style and never emits zero-length delimiter pairs (`==****==`), ensuring 100% roundtrip stability.
  */
 data class InlineCharStyle(
     val bold: Boolean = false,
@@ -34,7 +36,12 @@ data class InlineCharStyle(
     val highlight: Boolean = false,
     val underline: Boolean = false,
     val strike: Boolean = false,
+    val superscript: Boolean = false,
+    val subscript: Boolean = false,
     val code: Boolean = false,
+    val inlineMath: Boolean = false,
+    val footnoteRef: Boolean = false,
+    val wikiTarget: String? = null,
     val linkUrl: String? = null,
 )
 
@@ -45,6 +52,7 @@ data class RichInlineDocument(
     fun toAnnotatedString(
         primaryColor: Color,
         extraColors: JotExtraColors,
+        findHighlightQuery: String = "",
     ): AnnotatedString {
         if (plainText.isEmpty()) return AnnotatedString("")
         val builder = AnnotatedString.Builder(plainText)
@@ -57,6 +65,25 @@ data class RichInlineDocument(
             }
             applySpanStyle(builder, style, start, end, primaryColor, extraColors)
             start = end
+        }
+        val needle = findHighlightQuery.trim().lowercase()
+        if (needle.isNotEmpty()) {
+            val lower = plainText.lowercase()
+            var idx = 0
+            while (idx < lower.length) {
+                val found = lower.indexOf(needle, idx)
+                if (found < 0) break
+                builder.addStyle(
+                    SpanStyle(
+                        background = Color(0xFFFFCA28),
+                        color = Color(0xFF111111),
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    found,
+                    found + needle.length,
+                )
+                idx = found + needle.length
+            }
         }
         return builder.toAnnotatedString()
     }
@@ -78,8 +105,8 @@ object RichSpanCodec {
         fun parseSegment(text: String, inherited: InlineCharStyle) {
             var i = 0
             while (i < text.length) {
-                // Escape sequence `\*`, `\=`, `\|`, etc.
-                if (text[i] == '\\' && i + 1 < text.length && text[i + 1] in "*_=`~+|[]()") {
+                // Escape sequence `\*`, `\=`, `\|`, `\$`, etc.
+                if (text[i] == '\\' && i + 1 < text.length && text[i + 1] in "*_=`~+^$|[]()") {
                     sb.append(text[i + 1])
                     styles.add(inherited)
                     i += 2
@@ -93,6 +120,63 @@ object RichSpanCodec {
                         val inner = text.substring(i + 1, close)
                         val st = inherited.copy(code = true)
                         for (ch in inner) {
+                            sb.append(ch)
+                            styles.add(st)
+                        }
+                        i = close + 1
+                        continue
+                    }
+                }
+
+                // Inline Math `$...$` (not `$$`, non-whitespace directly inside `$`)
+                if (text[i] == '$' && !text.startsWith("$$", i)) {
+                    val close = findSingleDelimiter(text, '$', i + 1)
+                    if (close > i + 1) {
+                        val expr = text.substring(i + 1, close)
+                        if (!expr.first().isWhitespace() && !expr.last().isWhitespace() && !expr.all { it.isDigit() }) {
+                            val st = inherited.copy(inlineMath = true)
+                            for (ch in expr) {
+                                sb.append(ch)
+                                styles.add(st)
+                            }
+                            i = close + 1
+                            continue
+                        }
+                    }
+                }
+
+                // WikiLink `[[Target]]` or `[[Target|Alias]]`
+                if (text.startsWith("[[", i)) {
+                    val close = text.indexOf("]]", i + 2)
+                    if (close > i + 2 && !text.substring(i + 2, close).contains('\n')) {
+                        val inner = text.substring(i + 2, close)
+                        val pipe = inner.indexOf('|')
+                        val target = if (pipe >= 0) inner.substring(0, pipe).trim() else inner.trim()
+                        val display = if (pipe >= 0) inner.substring(pipe + 1).trim().ifEmpty { target } else target
+                        if (target.isNotEmpty()) {
+                            val st = inherited.copy(
+                                wikiTarget = target,
+                                linkUrl = "wikilink:$target",
+                                underline = true,
+                            )
+                            for (ch in display) {
+                                sb.append(ch)
+                                styles.add(st)
+                            }
+                            i = close + 2
+                            continue
+                        }
+                    }
+                }
+
+                // Footnote inline reference `[^label]` (not followed by `:`)
+                if (text.startsWith("[^", i)) {
+                    val close = text.indexOf(']', i + 2)
+                    val isDef = close > i + 2 && close + 1 < text.length && text[close + 1] == ':'
+                    if (close > i + 2 && !isDef && !text.substring(i + 2, close).contains('\n')) {
+                        val label = text.substring(i + 2, close)
+                        val st = inherited.copy(footnoteRef = true, superscript = true)
+                        for (ch in label) {
                             sb.append(ch)
                             styles.add(st)
                         }
@@ -156,7 +240,7 @@ object RichSpanCodec {
                     }
                 }
 
-                // HTML `<u>...</u>`
+                // HTML `<u>...</u>` or `<ins>...</ins>`
                 if (text.regionMatches(i, "<u>", 0, 3, ignoreCase = true)) {
                     val close = text.indexOf("</u>", i + 3, ignoreCase = true)
                     if (close > i + 3) {
@@ -172,6 +256,42 @@ object RichSpanCodec {
                     if (close > i + 2) {
                         parseSegment(text.substring(i + 2, close), inherited.copy(strike = true))
                         i = close + 2
+                        continue
+                    }
+                }
+
+                // Subscript `~...~` (single tilde, not `~~`, no spaces inside)
+                if (text[i] == '~' && !text.startsWith("~~", i)) {
+                    val close = findSingleDelimiter(text, '~', i + 1)
+                    if (close > i + 1 && !text.substring(i + 1, close).contains(' ')) {
+                        parseSegment(text.substring(i + 1, close), inherited.copy(subscript = true))
+                        i = close + 1
+                        continue
+                    }
+                }
+                if (text.regionMatches(i, "<sub>", 0, 5, ignoreCase = true)) {
+                    val close = text.indexOf("</sub>", i + 5, ignoreCase = true)
+                    if (close > i + 5) {
+                        parseSegment(text.substring(i + 5, close), inherited.copy(subscript = true))
+                        i = close + 6
+                        continue
+                    }
+                }
+
+                // Superscript `^...^` or `<sup>...</sup>`
+                if (text[i] == '^') {
+                    val close = findSingleDelimiter(text, '^', i + 1)
+                    if (close > i + 1 && !text.substring(i + 1, close).contains(' ')) {
+                        parseSegment(text.substring(i + 1, close), inherited.copy(superscript = true))
+                        i = close + 1
+                        continue
+                    }
+                }
+                if (text.regionMatches(i, "<sup>", 0, 5, ignoreCase = true)) {
+                    val close = text.indexOf("</sup>", i + 5, ignoreCase = true)
+                    if (close > i + 5) {
+                        parseSegment(text.substring(i + 5, close), inherited.copy(superscript = true))
+                        i = close + 6
                         continue
                     }
                 }
@@ -196,10 +316,6 @@ object RichSpanCodec {
         return RichInlineDocument(sb.toString(), styles)
     }
 
-    /**
-     * Adjusts per-character style array cleanly when the user inserts or deletes characters
-     * inside a WYSIWYG paragraph block.
-     */
     fun applyTextDiff(
         oldDoc: RichInlineDocument,
         newText: String,
@@ -227,7 +343,7 @@ object RichSpanCodec {
             prefix > 0 && prefix - 1 < oldDoc.charStyles.size -> oldDoc.charStyles[prefix - 1]
             oldSuffix < oldDoc.charStyles.size -> oldDoc.charStyles[oldSuffix]
             else -> InlineCharStyle()
-        }.copy(linkUrl = null) // typing adjacent to a link shouldn't unintentionally extend URL unless inside
+        }.copy(linkUrl = null, wikiTarget = null, footnoteRef = false)
 
         val nextStyles = ArrayList<InlineCharStyle>(newText.length)
         for (idx in 0 until prefix) {
@@ -261,11 +377,6 @@ object RichSpanCodec {
         return doc.copy(charStyles = next)
     }
 
-    /**
-     * Serializes a `RichInlineDocument` back to clean Joplin Markdown.
-     * Coalesces contiguous equal-style runs and skips emitting formatting markers around empty strings,
-     * making repeated decode -> encode roundtrips 100% idempotent.
-     */
     fun encodeToMarkdown(doc: RichInlineDocument): String {
         val text = doc.plainText
         if (text.isEmpty()) return ""
@@ -289,7 +400,6 @@ object RichSpanCodec {
         if (style == InlineCharStyle()) {
             return slice.replace("\u00A0", "&nbsp;")
         }
-        // Preserve leading/trailing newlines outside inline delimiters so Markdown stays valid
         if (slice.all { it == '\n' }) return slice
 
         val leadingNewlines = slice.takeWhile { it == '\n' }
@@ -301,8 +411,24 @@ object RichSpanCodec {
         if (style.code) {
             return "$leadingNewlines`$normalizedCore`$trailingNewlines"
         }
+        if (style.inlineMath) {
+            return "$leadingNewlines$$normalizedCore$$trailingNewlines"
+        }
+        if (style.footnoteRef) {
+            return "$leadingNewlines[^$normalizedCore]$trailingNewlines"
+        }
+        if (style.wikiTarget != null) {
+            val inner = if (style.wikiTarget == normalizedCore) {
+                style.wikiTarget
+            } else {
+                "${style.wikiTarget}|$normalizedCore"
+            }
+            return "$leadingNewlines[[$inner]]$trailingNewlines"
+        }
 
         var res = normalizedCore
+        if (style.superscript) res = "^$res^"
+        if (style.subscript) res = "~$res~"
         if (style.strike) res = "~~$res~~"
         if (style.underline && style.linkUrl == null) res = "++$res++"
         if (style.italic) res = "*$res*"
@@ -362,25 +488,37 @@ private fun applySpanStyle(
 
     val bg = when {
         style.highlight -> extraColors.highlightBg
-        style.code -> extraColors.codeBg
+        style.code || style.inlineMath -> extraColors.codeBg
         else -> Color.Unspecified
     }
     val fg = when {
-        style.linkUrl != null -> primaryColor
+        style.linkUrl != null || style.footnoteRef -> primaryColor
         style.highlight -> extraColors.highlightFg
         else -> Color.Unspecified
     }
 
+    val shift = when {
+        style.superscript -> BaselineShift.Superscript
+        style.subscript -> BaselineShift.Subscript
+        else -> BaselineShift.None
+    }
+
+    val fontSz = when {
+        style.superscript || style.subscript -> 11.sp
+        style.code || style.inlineMath -> 14.sp
+        else -> androidx.compose.ui.unit.TextUnit.Unspecified
+    }
+
     builder.addStyle(
         SpanStyle(
-            fontWeight = if (style.bold) FontWeight.Bold else null,
-            fontStyle = if (style.italic) FontStyle.Italic else null,
-            fontFamily = if (style.code) FontFamily.Monospace else null,
+            fontWeight = if (style.bold || style.footnoteRef) FontWeight.Bold else null,
+            fontStyle = if (style.italic || style.inlineMath) FontStyle.Italic else null,
+            fontFamily = if (style.code || style.inlineMath) FontFamily.Monospace else null,
             background = bg,
             color = fg,
             textDecoration = textDeco,
-            fontSize = if (style.code) 14.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
-            baselineShift = BaselineShift.None,
+            fontSize = fontSz,
+            baselineShift = shift,
         ),
         start = start,
         end = end,

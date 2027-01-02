@@ -23,10 +23,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Check
@@ -37,6 +39,9 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
@@ -44,6 +49,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
@@ -57,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -90,17 +97,73 @@ fun NoteDetailScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val previewListState = rememberLazyListState()
 
     var overflowOpen by remember { mutableStateOf(false) }
+    var showFindBar by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var currentMatchIdx by remember { mutableIntStateOf(0) }
+
+    var showOutlineSheet by remember { mutableStateOf(false) }
+    var showInsertNoteLinkSheet by remember { mutableStateOf(false) }
     var showAddTagDialog by remember { mutableStateOf(false) }
     var showMoveFolderSheet by remember { mutableStateOf(false) }
     var showDueDialog by remember { mutableStateOf(false) }
     var showRevisionsSheet by remember { mutableStateOf(false) }
+    var showShareSheet by remember { mutableStateOf(false) }
+    var showInfoSheet by remember { mutableStateOf(false) }
+    var showConflictCompareSheet by remember { mutableStateOf(false) }
+    var showSaveTemplateDialog by remember { mutableStateOf(false) }
+    var showExportSingleDialog by remember { mutableStateOf(false) }
+    var pendingExportFormat by remember { mutableStateOf("md") }
+    var missingWikiLinkToCreate by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    // Camera & Photo Picker state + Compression prompt
+    // Camera, Photo Picker & Arbitrary File Attachment launchers
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var pendingCompressionCandidate by remember { mutableStateOf<ImageCandidate?>(null) }
+
+    val parsedBlocks = remember(note.body) { MarkdownBlocks.parse(note.body) }
+    val tocHeadings = remember(parsedBlocks) { MarkdownBlocks.extractTocHeadings(parsedBlocks) }
+
+    // Match positions & matching block indices for In-Note Find & Replace
+    val findMatchOffsets = remember(note.body, findQuery) {
+        val q = findQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            emptyList()
+        } else {
+            val lower = note.body.lowercase()
+            val out = ArrayList<Int>()
+            var idx = 0
+            while (idx < lower.length) {
+                val found = lower.indexOf(q, idx)
+                if (found < 0) break
+                out.add(found)
+                idx = found + q.length
+            }
+            out
+        }
+    }
+    val matchingBlockIndices = remember(parsedBlocks, note.body, findQuery) {
+        val q = findQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            emptyList()
+        } else {
+            val lines = note.body.replace("\r\n", "\n").split('\n')
+            parsedBlocks.mapIndexedNotNull { bIdx, b ->
+                val slice = lines.subList(
+                    b.startLine.coerceIn(0, (lines.size - 1).coerceAtLeast(0)),
+                    (b.endLine + 1).coerceIn(0, lines.size),
+                ).joinToString("\n").lowercase()
+                if (slice.contains(q)) bIdx else null
+            }
+        }
+    }
+
+    fun appendSnippetToBody(snippet: String) {
+        val nextBody = if (note.body.isBlank()) snippet else "${note.body.trimEnd()}\n\n$snippet"
+        viewModel.onActiveNoteEdited(newBody = nextBody)
+    }
 
     fun handleIncomingImageUri(uri: Uri) {
         scope.launch {
@@ -109,29 +172,20 @@ fun NoteDetailScreen(
                     when (state.settings.imageResizing) {
                         "always" -> {
                             viewModel.attachImageCandidate(candidate, compress = candidate.exceedsMaxDimension)
-                                .onSuccess { mdImg ->
-                                    val nextBody = if (note.body.isBlank()) mdImg else "${note.body.trimEnd()}\n\n$mdImg"
-                                    viewModel.onActiveNoteEdited(newBody = nextBody)
-                                }
+                                .onSuccess(::appendSnippetToBody)
                                 .onFailure { viewModel.showMessage("插入图片失败：${it.message}") }
                         }
                         "never" -> {
                             viewModel.attachImageCandidate(candidate, compress = false)
-                                .onSuccess { mdImg ->
-                                    val nextBody = if (note.body.isBlank()) mdImg else "${note.body.trimEnd()}\n\n$mdImg"
-                                    viewModel.onActiveNoteEdited(newBody = nextBody)
-                                }
+                                .onSuccess(::appendSnippetToBody)
                                 .onFailure { viewModel.showMessage("插入图片失败：${it.message}") }
                         }
-                        else -> { // "ask" (default, matching Joplin & JotLite Desktop!)
+                        else -> {
                             if (candidate.exceedsMaxDimension) {
                                 pendingCompressionCandidate = candidate
                             } else {
                                 viewModel.attachImageCandidate(candidate, compress = false)
-                                    .onSuccess { mdImg ->
-                                        val nextBody = if (note.body.isBlank()) mdImg else "${note.body.trimEnd()}\n\n$mdImg"
-                                        viewModel.onActiveNoteEdited(newBody = nextBody)
-                                    }
+                                    .onSuccess(::appendSnippetToBody)
                                     .onFailure { viewModel.showMessage("插入图片失败：${it.message}") }
                             }
                         }
@@ -158,6 +212,31 @@ fun NoteDetailScreen(
         }
     }
 
+    val fileAttachmentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                viewModel.attachArbitraryFileUri(uri)
+                    .onSuccess { mdLink ->
+                        appendSnippetToBody(mdLink)
+                        viewModel.showMessage("已插入文件附件")
+                    }
+                    .onFailure { e ->
+                        viewModel.showMessage("插入附件失败：${e.message}")
+                    }
+            }
+        }
+    }
+
+    val singleNoteExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*"),
+    ) { destUri ->
+        if (destUri != null) {
+            viewModel.exportToUri(destUri, format = pendingExportFormat, noteId = note.id)
+        }
+    }
+
     fun launchCameraCapture() {
         runCatching {
             val dir = File(context.cacheDir, "camera_captures").apply { mkdirs() }
@@ -180,8 +259,68 @@ fun NoteDetailScreen(
         )
     }
 
+    fun launchFileAttachmentPicker() {
+        fileAttachmentLauncher.launch(arrayOf("*/*"))
+    }
+
+    fun handleLinkClicked(rawUrl: String) {
+        if (rawUrl.startsWith("wikilink:") ||
+            rawUrl.startsWith(":/") ||
+            rawUrl.startsWith("jot://") ||
+            MarkdownBlocks.extractResourceId(rawUrl) != null
+        ) {
+            scope.launch {
+                viewModel.resolveInternalTarget(rawUrl)
+                    .onSuccess { resolved ->
+                        when (resolved.kind) {
+                            "note" -> viewModel.openNoteById(resolved.id)
+                            "resource" -> {
+                                viewModel.showMessage("正在准备打开附件 ${resolved.filename.ifBlank { resolved.title }}...")
+                                viewModel.prepareResourceFileForExternalOpen(resolved.id)
+                                    .onSuccess { (file, mime) ->
+                                        runCatching {
+                                            val contentUri = FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                file,
+                                            )
+                                            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(contentUri, mime)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(viewIntent, "打开附件"))
+                                        }.onFailure {
+                                            viewModel.showMessage("未找到可打开此附件类型的应用 ($mime)")
+                                        }
+                                    }
+                                    .onFailure { e ->
+                                        viewModel.showMessage("无法打开附件：${e.message}")
+                                    }
+                            }
+                            "wikilink_missing" -> {
+                                if (resolved.title.isNotBlank()) {
+                                    missingWikiLinkToCreate = resolved.title
+                                }
+                            }
+                            else -> viewModel.showMessage("未找到链接指向的笔记或附件")
+                        }
+                    }
+                    .onFailure { e ->
+                        viewModel.showMessage("解析内部链接失败：${e.message}")
+                    }
+            }
+        } else if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://") || rawUrl.startsWith("mailto:")) {
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)))
+            }
+        }
+    }
+
     BackHandler {
-        if (state.isEditingNote) {
+        if (showFindBar) {
+            showFindBar = false
+            findQuery = ""
+        } else if (state.isEditingNote) {
             viewModel.setEditingNote(false)
         } else {
             viewModel.closeActiveNote()
@@ -190,6 +329,9 @@ fun NoteDetailScreen(
 
     val folderLabel = note.parentId?.let { state.folderPaths[it] } ?: "默认笔记本"
     val isTodoCompleted = note.isTodo && note.todoCompleted != null && note.todoCompleted > 0L
+    val isServerLoggedIn = state.settings.syncTarget == "jot_server" &&
+        state.settings.serverUrl.isNotBlank() &&
+        state.settings.authToken.isNotBlank()
 
     Scaffold(
         topBar = {
@@ -207,7 +349,6 @@ fun NoteDetailScreen(
                 },
                 title = {
                     if (state.isEditingNote) {
-                        // One-tap switcher between 所见即所得 and Markdown
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -256,6 +397,35 @@ fun NoteDetailScreen(
                         }
                     }
 
+                    // In-note Find & Replace button
+                    IconButton(
+                        onClick = {
+                            showFindBar = !showFindBar
+                            if (!showFindBar) findQuery = ""
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "篇内查找与替换",
+                            tint = if (showFindBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    // TOC Outline & Backlinks button (when in preview or when headings/backlinks exist)
+                    if (!state.isEditingNote) {
+                        IconButton(onClick = { showOutlineSheet = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                contentDescription = "章节大纲与反向链接",
+                                tint = if (state.activeNoteBacklinks.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+
                     if (state.isEditingNote) {
                         IconButton(onClick = { viewModel.setEditingNote(false) }) {
                             Icon(
@@ -271,6 +441,27 @@ fun NoteDetailScreen(
                             Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
                         }
                         DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text(if (note.isPinned) "取消置顶" else "置顶笔记") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.PushPin,
+                                        contentDescription = null,
+                                        tint = if (note.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = {
+                                    overflowOpen = false
+                                    viewModel.togglePinNote(note.id)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("章节大纲与反向链接 (${tocHeadings.size}/${state.activeNoteBacklinks.size})") },
+                                onClick = {
+                                    overflowOpen = false
+                                    showOutlineSheet = true
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text("移动到其他笔记本") },
                                 onClick = {
@@ -294,15 +485,41 @@ fun NoteDetailScreen(
                                     },
                                 )
                             }
-                            if (state.activeNoteRevisions.isNotEmpty()) {
-                                DropdownMenuItem(
-                                    text = { Text("历史版本 (${state.activeNoteRevisions.size})") },
-                                    onClick = {
-                                        overflowOpen = false
-                                        showRevisionsSheet = true
-                                    },
-                                )
-                            }
+                            DropdownMenuItem(
+                                text = { Text("历史版本与对比 (${state.activeNoteRevisions.size})") },
+                                onClick = {
+                                    overflowOpen = false
+                                    showRevisionsSheet = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("公开网页分享...") },
+                                onClick = {
+                                    overflowOpen = false
+                                    showShareSheet = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("笔记统计与属性") },
+                                onClick = {
+                                    overflowOpen = false
+                                    showInfoSheet = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("存为笔记模板") },
+                                onClick = {
+                                    overflowOpen = false
+                                    showSaveTemplateDialog = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("导出本篇笔记...") },
+                                onClick = {
+                                    overflowOpen = false
+                                    showExportSingleDialog = true
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text("创建笔记副本") },
                                 onClick = {
@@ -333,7 +550,6 @@ fun NoteDetailScreen(
         },
         bottomBar = {
             if (!state.isEditingNote) {
-                // Clean Tag & Metadata Bar at bottom in Reading Preview mode
                 Surface(
                     tonalElevation = 1.dp,
                     color = MaterialTheme.colorScheme.surface,
@@ -346,6 +562,15 @@ fun NoteDetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        if (note.isPinned) {
+                            AssistChip(
+                                onClick = { viewModel.togglePinNote(note.id) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.PushPin, contentDescription = null, modifier = Modifier.size(14.dp))
+                                },
+                                label = { Text("已置顶") },
+                            )
+                        }
                         if (note.isTodo && note.todoDue != null && note.todoDue > 0L) {
                             AssistChip(
                                 onClick = { showDueDialog = true },
@@ -377,65 +602,164 @@ fun NoteDetailScreen(
             }
         },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            if (!state.isEditingNote) {
-                MarkdownPreviewPane(
-                    title = note.title,
-                    markdown = note.body,
-                    baseFontSizeSp = state.settings.editorFontSize,
-                    resourceDownloadMode = state.settings.syncResourceDownloadMode,
-                    onToggleTaskLine = { lineIdx ->
-                        val nextBody = MarkdownBlocks.toggleTaskAtLine(note.body, lineIdx)
-                        viewModel.onActiveNoteEdited(newBody = nextBody)
-                    },
-                    onLinkClick = { rawUrl ->
-                        val internalId = MarkdownBlocks.extractResourceId(rawUrl)
-                        if (internalId != null) {
-                            viewModel.openNoteById(internalId)
-                        } else if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)))
+            // Conflict Resolution Action Banner (Desktop Parity)
+            if (note.isConflict) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "此篇为同步冲突副本",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { showConflictCompareSheet = true }) {
+                            Text("对比并解决", color = MaterialTheme.colorScheme.onErrorContainer, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // In-Note Find & Replace Bar
+            if (showFindBar) {
+                InNoteFindReplaceBar(
+                    query = findQuery,
+                    matchCount = findMatchOffsets.size,
+                    currentMatchIndex = currentMatchIdx.coerceIn(0, (findMatchOffsets.size - 1).coerceAtLeast(0)),
+                    onQueryChange = {
+                        findQuery = it
+                        currentMatchIdx = 0
+                        if (!state.isEditingNote && it.isNotBlank()) {
+                            val firstBlock = matchingBlockIndices.firstOrNull()
+                            if (firstBlock != null) {
+                                val titleOffset = if (note.title.isNotBlank()) 1 else 0
+                                scope.launch { previewListState.animateScrollToItem(firstBlock + titleOffset) }
                             }
                         }
                     },
-                    onCopiedToast = { viewModel.showMessage("已复制代码") },
+                    onPrevMatch = {
+                        if (findMatchOffsets.isNotEmpty()) {
+                            val next = (currentMatchIdx - 1 + findMatchOffsets.size) % findMatchOffsets.size
+                            currentMatchIdx = next
+                            if (!state.isEditingNote && matchingBlockIndices.isNotEmpty()) {
+                                val bIdx = matchingBlockIndices[next % matchingBlockIndices.size]
+                                val titleOffset = if (note.title.isNotBlank()) 1 else 0
+                                scope.launch { previewListState.animateScrollToItem(bIdx + titleOffset) }
+                            }
+                        }
+                    },
+                    onNextMatch = {
+                        if (findMatchOffsets.isNotEmpty()) {
+                            val next = (currentMatchIdx + 1) % findMatchOffsets.size
+                            currentMatchIdx = next
+                            if (!state.isEditingNote && matchingBlockIndices.isNotEmpty()) {
+                                val bIdx = matchingBlockIndices[next % matchingBlockIndices.size]
+                                val titleOffset = if (note.title.isNotBlank()) 1 else 0
+                                scope.launch { previewListState.animateScrollToItem(bIdx + titleOffset) }
+                            }
+                        }
+                    },
+                    onReplaceOne = { replacement ->
+                        if (findMatchOffsets.isNotEmpty()) {
+                            val safeIdx = currentMatchIdx.coerceIn(0, findMatchOffsets.lastIndex)
+                            val start = findMatchOffsets[safeIdx]
+                            val end = (start + findQuery.trim().length).coerceAtMost(note.body.length)
+                            val updated = note.body.substring(0, start) + replacement + note.body.substring(end)
+                            viewModel.onActiveNoteEdited(newBody = updated)
+                        }
+                    },
+                    onReplaceAll = { replacement ->
+                        val q = findQuery.trim()
+                        if (q.isNotEmpty()) {
+                            val count = findMatchOffsets.size
+                            val updated = note.body.replace(q, replacement, ignoreCase = true)
+                            viewModel.onActiveNoteEdited(newBody = updated)
+                            viewModel.showMessage("已替换全部 $count 处匹配")
+                        }
+                    },
+                    onClose = {
+                        showFindBar = false
+                        findQuery = ""
+                    },
                 )
-            } else {
-                when (state.activeEditMode) {
-                    EditMode.WYSIWYG -> {
-                        WysiwygEditorPane(
-                            title = note.title,
-                            markdown = note.body,
-                            baseFontSizeSp = state.settings.editorFontSize,
-                            resourceDownloadMode = state.settings.syncResourceDownloadMode,
-                            onTitleChange = { viewModel.onActiveNoteEdited(newTitle = it) },
-                            onMarkdownChange = { viewModel.onActiveNoteEdited(newBody = it) },
-                            onPickGalleryImage = ::launchGalleryPicker,
-                            onTakeCameraPhoto = ::launchCameraCapture,
-                        )
-                    }
+            }
 
-                    EditMode.MARKDOWN -> {
-                        MarkdownSourceEditorPane(
-                            title = note.title,
-                            markdown = note.body,
-                            baseFontSizeSp = state.settings.editorFontSize,
-                            onTitleChange = { viewModel.onActiveNoteEdited(newTitle = it) },
-                            onMarkdownChange = { viewModel.onActiveNoteEdited(newBody = it) },
-                            onPickGalleryImage = ::launchGalleryPicker,
-                            onTakeCameraPhoto = ::launchCameraCapture,
-                        )
+            Box(modifier = Modifier.weight(1f)) {
+                if (!state.isEditingNote) {
+                    MarkdownPreviewPane(
+                        title = note.title,
+                        markdown = note.body,
+                        baseFontSizeSp = state.settings.editorFontSize,
+                        resourceDownloadMode = state.settings.syncResourceDownloadMode,
+                        lazyListState = previewListState,
+                        findQuery = findQuery,
+                        enableMathSvg = state.settings.markdown.katex,
+                        enableMermaidSvg = state.settings.markdown.mermaid,
+                        onToggleTaskLine = { lineIdx ->
+                            val nextBody = MarkdownBlocks.toggleTaskAtLine(note.body, lineIdx)
+                            viewModel.onActiveNoteEdited(newBody = nextBody)
+                        },
+                        onLinkClick = ::handleLinkClicked,
+                        onCopiedToast = { viewModel.showMessage("已复制代码") },
+                    )
+                } else {
+                    when (state.activeEditMode) {
+                        EditMode.WYSIWYG -> {
+                            WysiwygEditorPane(
+                                title = note.title,
+                                markdown = note.body,
+                                baseFontSizeSp = state.settings.editorFontSize,
+                                resourceDownloadMode = state.settings.syncResourceDownloadMode,
+                                onTitleChange = { viewModel.onActiveNoteEdited(newTitle = it) },
+                                onMarkdownChange = { viewModel.onActiveNoteEdited(newBody = it) },
+                                onPickGalleryImage = ::launchGalleryPicker,
+                                onTakeCameraPhoto = ::launchCameraCapture,
+                                onPickAttachmentFile = ::launchFileAttachmentPicker,
+                                onRequestInsertNoteLink = { showInsertNoteLinkSheet = true },
+                                findQuery = findQuery,
+                            )
+                        }
+
+                        EditMode.MARKDOWN -> {
+                            MarkdownSourceEditorPane(
+                                title = note.title,
+                                markdown = note.body,
+                                baseFontSizeSp = state.settings.editorFontSize,
+                                onTitleChange = { viewModel.onActiveNoteEdited(newTitle = it) },
+                                onMarkdownChange = { viewModel.onActiveNoteEdited(newBody = it) },
+                                onPickGalleryImage = ::launchGalleryPicker,
+                                onTakeCameraPhoto = ::launchCameraCapture,
+                                onPickAttachmentFile = ::launchFileAttachmentPicker,
+                                onRequestInsertNoteLink = { showInsertNoteLinkSheet = true },
+                                findQuery = findQuery,
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
-    // Image Compression Ask Dialog (matching Desktop behavior!)
+    // Image Compression Ask Dialog
     pendingCompressionCandidate?.let { candidate ->
         AlertDialog(
             onDismissRequest = { pendingCompressionCandidate = null },
@@ -453,10 +777,7 @@ fun NoteDetailScreen(
                         pendingCompressionCandidate = null
                         scope.launch {
                             viewModel.attachImageCandidate(c, compress = true)
-                                .onSuccess { mdImg ->
-                                    val nextBody = if (note.body.isBlank()) mdImg else "${note.body.trimEnd()}\n\n$mdImg"
-                                    viewModel.onActiveNoteEdited(newBody = nextBody)
-                                }
+                                .onSuccess(::appendSnippetToBody)
                                 .onFailure { viewModel.showMessage("插入图片失败：${it.message}") }
                         }
                     },
@@ -473,15 +794,211 @@ fun NoteDetailScreen(
                             pendingCompressionCandidate = null
                             scope.launch {
                                 viewModel.attachImageCandidate(c, compress = false)
-                                    .onSuccess { mdImg ->
-                                        val nextBody = if (note.body.isBlank()) mdImg else "${note.body.trimEnd()}\n\n$mdImg"
-                                        viewModel.onActiveNoteEdited(newBody = nextBody)
-                                    }
+                                    .onSuccess(::appendSnippetToBody)
                                     .onFailure { viewModel.showMessage("插入图片失败：${it.message}") }
                             }
                         },
                     ) { Text("原图插入") }
                 }
+            },
+        )
+    }
+
+    // WikiLink create-on-click prompt
+    missingWikiLinkToCreate?.let { newTitle ->
+        AlertDialog(
+            onDismissRequest = { missingWikiLinkToCreate = null },
+            title = { Text("新建双链笔记") },
+            text = { Text("尚未存在标题为「$newTitle」的笔记，是否立即创建并打开？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        missingWikiLinkToCreate = null
+                        viewModel.createNewNote(
+                            isTodo = false,
+                            targetFolderId = note.parentId,
+                            initialTitle = newTitle,
+                        )
+                    },
+                ) { Text("立即新建") }
+            },
+            dismissButton = {
+                TextButton(onClick = { missingWikiLinkToCreate = null }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showOutlineSheet) {
+        OutlineAndBacklinksSheet(
+            note = note,
+            headings = tocHeadings,
+            backlinks = state.activeNoteBacklinks,
+            onDismiss = { showOutlineSheet = false },
+            onJumpToHeading = { heading ->
+                showOutlineSheet = false
+                if (state.isEditingNote) {
+                    viewModel.setEditingNote(false)
+                }
+                val titleOffset = if (note.title.isNotBlank()) 1 else 0
+                scope.launch {
+                    previewListState.animateScrollToItem(heading.blockIndex + titleOffset)
+                }
+            },
+            onOpenBacklinkNote = { targetId ->
+                showOutlineSheet = false
+                viewModel.openNoteById(targetId)
+            },
+            onCopiedLinkToast = { viewModel.showMessage("已复制本篇 Markdown 内链") },
+        )
+    }
+
+    if (showInsertNoteLinkSheet) {
+        InsertNoteLinkSheet(
+            currentNoteId = note.id,
+            allNotes = state.allNotes,
+            folderPaths = state.folderPaths,
+            onDismiss = { showInsertNoteLinkSheet = false },
+            onInsertLink = { linkMd ->
+                showInsertNoteLinkSheet = false
+                appendSnippetToBody(linkMd)
+                viewModel.showMessage("已插入内部笔记链接")
+            },
+        )
+    }
+
+    if (showRevisionsSheet) {
+        RevisionHistoryDiffSheet(
+            currentNote = note,
+            revisions = state.activeNoteRevisions,
+            viewModel = viewModel,
+            onDismiss = { showRevisionsSheet = false },
+            onRestoreRevision = { revId ->
+                showRevisionsSheet = false
+                viewModel.restoreRevisionToActiveNote(revId)
+            },
+        )
+    }
+
+    if (showConflictCompareSheet) {
+        ConflictCompareSheet(
+            conflictNote = note,
+            viewModel = viewModel,
+            onDismiss = { showConflictCompareSheet = false },
+            onKeepBoth = {
+                showConflictCompareSheet = false
+                viewModel.resolveActiveConflictAsNormalNote()
+            },
+            onOverwriteOriginal = {
+                showConflictCompareSheet = false
+                viewModel.overwriteOriginalWithActiveConflict()
+            },
+        )
+    }
+
+    if (showShareSheet) {
+        PublicShareSheet(
+            serverUrl = state.settings.serverUrl,
+            isServerLoggedIn = isServerLoggedIn,
+            shares = state.activeNoteShares,
+            viewModel = viewModel,
+            onDismiss = { showShareSheet = false },
+        )
+    }
+
+    if (showInfoSheet) {
+        NoteInfoPropertiesSheet(
+            note = note,
+            folderPath = folderLabel,
+            showCompletionChart = state.settings.showCheckboxCompletionChart,
+            onSaveSourceUrl = { newUrl ->
+                viewModel.updateActiveNoteMeta(sourceUrl = newUrl, updateSourceUrl = true)
+                viewModel.showMessage("已更新来源网址")
+            },
+            onCopiedToast = { viewModel.showMessage(it) },
+            onDismiss = { showInfoSheet = false },
+        )
+    }
+
+    if (showSaveTemplateDialog) {
+        var tplName by remember(note.title) { mutableStateOf(note.title) }
+        var syncedTpl by remember { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = { showSaveTemplateDialog = false },
+            title = { Text("存为笔记模板") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = tplName,
+                        onValueChange = { tplName = it },
+                        label = { Text("模板名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = syncedTpl,
+                            onClick = { syncedTpl = true },
+                            label = { Text("跨设备同步模板 (#template)") },
+                        )
+                        FilterChip(
+                            selected = !syncedTpl,
+                            onClick = { syncedTpl = false },
+                            label = { Text("仅本机") },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.saveActiveNoteAsTemplate(tplName, synced = syncedTpl)
+                        showSaveTemplateDialog = false
+                    },
+                ) { Text("保存模板") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveTemplateDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showExportSingleDialog) {
+        val baseTitle = note.title.ifBlank { "note" }.replace(Regex("""[\\/:*?"<>|]"""), "_")
+        AlertDialog(
+            onDismissRequest = { showExportSingleDialog = false },
+            title = { Text("导出当前笔记") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        Triple("md", "Markdown 文件 (.md)", "$baseTitle.md"),
+                        Triple("md_fm", "Markdown + Front Matter (.md)", "$baseTitle.md"),
+                        Triple("html", "独立网页文件 (.html)", "$baseTitle.html"),
+                        Triple("jex", "Joplin 归档包 (.jex，含附件)", "$baseTitle.jex"),
+                    ).forEach { (fmt, label, suggestedName) ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showExportSingleDialog = false
+                                    pendingExportFormat = fmt
+                                    singleNoteExportLauncher.launch(suggestedName)
+                                },
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showExportSingleDialog = false }) { Text("取消") }
             },
         )
     }
@@ -565,13 +1082,17 @@ fun NoteDetailScreen(
                                 .padding(horizontal = 20.dp, vertical = 13.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Folder,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(12.dp))
+                            if (!folder.icon.isNullOrBlank()) {
+                                Text(folder.icon, modifier = Modifier.padding(end = 12.dp))
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                            }
                             Text(
                                 text = state.folderPaths[folder.id] ?: folder.title,
                                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
@@ -601,48 +1122,6 @@ fun NoteDetailScreen(
                 viewModel.updateActiveNoteMeta(isTodo = true, todoDue = epochMs, updateTodoDue = true)
             },
         )
-    }
-
-    if (showRevisionsSheet) {
-        ModalBottomSheet(onDismissRequest = { showRevisionsSheet = false }) {
-            Column(modifier = Modifier.padding(bottom = 24.dp)) {
-                Text(
-                    text = "笔记历史快照",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                )
-                LazyColumn(modifier = Modifier.height(320.dp)) {
-                    items(state.activeNoteRevisions, key = { it.id }) { rev ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = TimeFormatters.formatFull(rev.createdTime),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = "${rev.title.ifBlank { "无标题" }} · ${rev.bodyLen} 字节",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            TextButton(onClick = {
-                                showRevisionsSheet = false
-                                viewModel.restoreRevisionToActiveNote(rev.id)
-                            }) {
-                                Text("恢复")
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     if (showDeleteConfirm) {

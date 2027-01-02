@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.EnhancedEncryption
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Settings
@@ -27,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -37,10 +41,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import io.github.feimao999.jotlite.security.BiometricLockHelper
@@ -69,9 +76,9 @@ class MainActivity : FragmentActivity() {
             val isLocked by jotApp.isBiometricLocked.collectAsState()
             val snackbarHostState = remember { SnackbarHostState() }
 
-            // Link multitasking privacy blur (FLAG_SECURE) automatically with fingerprint lock
-            LaunchedEffect(state.mobilePrefs.biometricEnabled) {
-                if (state.mobilePrefs.biometricEnabled) {
+            // Link multitasking privacy blur (FLAG_SECURE) automatically with fingerprint or local vault lock
+            LaunchedEffect(state.mobilePrefs.biometricEnabled, state.vaultLockStatus.enabled, state.isVaultLocked) {
+                if (state.mobilePrefs.biometricEnabled || state.vaultLockStatus.enabled || state.isVaultLocked) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -109,6 +116,11 @@ class MainActivity : FragmentActivity() {
                             )
                         },
                     )
+                } else if (state.isVaultLocked) {
+                    LocalVaultUnlockShield(
+                        errorMessage = state.vaultUnlockError,
+                        onUnlock = { passphrase -> viewModel.unlockLocalVault(passphrase) },
+                    )
                 } else if (currentNote != null) {
                     NoteDetailScreen(
                         note = currentNote,
@@ -145,6 +157,7 @@ class MainActivity : FragmentActivity() {
                             when (state.currentTab) {
                                 BottomTab.NOTES -> NotesTabScreen(
                                     state = state,
+                                    viewModel = viewModel,
                                     onSearchChange = viewModel::updateSearchQuery,
                                     onAppendFilter = viewModel::appendSearchFilterToken,
                                     onSelectSort = viewModel::setNoteSort,
@@ -156,6 +169,7 @@ class MainActivity : FragmentActivity() {
 
                                 BottomTab.NOTEBOOKS -> NotebooksTabScreen(
                                     state = state,
+                                    viewModel = viewModel,
                                     onSelectSubView = viewModel::selectNotebooksSubView,
                                     onToggleExpand = viewModel::toggleFolderExpanded,
                                     onOpenFolder = viewModel::openFolderScope,
@@ -249,6 +263,71 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         const val EXTRA_OPEN_NOTE_ID = "extra_open_note_id"
+    }
+}
+
+@Composable
+private fun LocalVaultUnlockShield(
+    errorMessage: String?,
+    onUnlock: (String) -> Unit,
+) {
+    var passphrase by remember { mutableStateOf("") }
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = Icons.Default.EnhancedEncryption,
+                contentDescription = "本地数据库加密锁",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(68.dp),
+            )
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = "解锁本地加密数据库",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "此设备已启用本地数据库静态加密 (jotlite.db.enc)，请输入启动口令解密：",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(20.dp))
+            OutlinedTextField(
+                value = passphrase,
+                onValueChange = { passphrase = it },
+                label = { Text("启动口令") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!errorMessage.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            Button(
+                enabled = passphrase.isNotEmpty(),
+                onClick = { onUnlock(passphrase) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("解密并进入 JotLite")
+            }
+        }
     }
 }
 

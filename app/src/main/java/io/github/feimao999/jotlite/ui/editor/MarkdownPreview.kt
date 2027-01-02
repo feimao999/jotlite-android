@@ -10,29 +10,35 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -54,9 +60,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -69,12 +78,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.decode.SvgDecoder
+import coil.request.ImageRequest
 import io.github.feimao999.jotlite.bridge.JotRepository
 import io.github.feimao999.jotlite.model.ResourceLocalState
 import io.github.feimao999.jotlite.ui.theme.LocalJotColors
 import io.github.feimao999.jotlite.util.ImageCompressor
 import kotlinx.coroutines.launch
 import java.io.File
+import java.nio.ByteBuffer
 
 @Composable
 fun MarkdownPreviewPane(
@@ -86,36 +98,43 @@ fun MarkdownPreviewPane(
     onLinkClick: (String) -> Unit,
     onCopiedToast: () -> Unit,
     modifier: Modifier = Modifier,
+    lazyListState: LazyListState = rememberLazyListState(),
+    findQuery: String = "",
+    enableMathSvg: Boolean = true,
+    enableMermaidSvg: Boolean = true,
 ) {
     val blocks = remember(markdown) { MarkdownBlocks.parse(markdown) }
     var zoomedImageModel by remember { mutableStateOf<Any?>(null) }
-    val scrollState = rememberScrollState()
     val fontSize = baseFontSizeSp.coerceIn(13, 24).sp
 
     SelectionContainer {
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+        LazyColumn(
+            state = lazyListState,
+            modifier = modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (title.isNotBlank()) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 30.sp,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                    modifier = Modifier.padding(bottom = 4.dp),
-                )
+                item(key = "__note_title_hdr__") {
+                    Column {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 30.sp,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
+                }
             }
 
-            for (block in blocks) {
+            itemsIndexed(blocks, key = { idx, b -> "${idx}_${b.startLine}" }) { _, block ->
                 RenderPreviewBlock(
                     block = block,
                     baseFontSize = fontSize,
@@ -124,10 +143,11 @@ fun MarkdownPreviewPane(
                     onLinkClick = onLinkClick,
                     onZoomImage = { zoomedImageModel = it },
                     onCopiedToast = onCopiedToast,
+                    findQuery = findQuery,
+                    enableMathSvg = enableMathSvg,
+                    enableMermaidSvg = enableMermaidSvg,
                 )
             }
-
-            Spacer(Modifier.height(80.dp))
         }
     }
 
@@ -149,10 +169,14 @@ fun RenderPreviewBlock(
     onZoomImage: (Any) -> Unit,
     onCopiedToast: () -> Unit,
     onTableRowClick: ((MdBlock.Table, Int) -> Unit)? = null,
+    findQuery: String = "",
+    enableMathSvg: Boolean = true,
+    enableMermaidSvg: Boolean = true,
 ) {
     val extraColors = LocalJotColors.current
     val primary = MaterialTheme.colorScheme.primary
     val onSurface = MaterialTheme.colorScheme.onSurface
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     when (block) {
         is MdBlock.BlankSpacer -> {
@@ -174,8 +198,8 @@ fun RenderPreviewBlock(
                 3 -> 1.15f
                 else -> 1.05f
             }
-            val annotated = remember(block.rawInline, primary, extraColors) {
-                RichSpanCodec.decodeInline(block.rawInline).toAnnotatedString(primary, extraColors)
+            val annotated = remember(block.rawInline, primary, extraColors, findQuery) {
+                RichSpanCodec.decodeInline(block.rawInline).toAnnotatedString(primary, extraColors, findQuery)
             }
             RichInlineText(
                 annotated = annotated,
@@ -191,8 +215,8 @@ fun RenderPreviewBlock(
         }
 
         is MdBlock.Paragraph -> {
-            val annotated = remember(block.rawInline, primary, extraColors) {
-                RichSpanCodec.decodeInline(block.rawInline).toAnnotatedString(primary, extraColors)
+            val annotated = remember(block.rawInline, primary, extraColors, findQuery) {
+                RichSpanCodec.decodeInline(block.rawInline).toAnnotatedString(primary, extraColors, findQuery)
             }
             RichInlineText(
                 annotated = annotated,
@@ -205,9 +229,40 @@ fun RenderPreviewBlock(
             )
         }
 
+        is MdBlock.FootnoteDef -> {
+            val annotated = remember(block.rawInline, primary, extraColors, findQuery) {
+                RichSpanCodec.decodeInline(block.rawInline).toAnnotatedString(primary, extraColors, findQuery)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Text(
+                    text = "[${block.label}]: ",
+                    style = TextStyle(
+                        fontSize = (baseFontSize.value - 1.5f).sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = primary,
+                    ),
+                )
+                RichInlineText(
+                    annotated = annotated,
+                    style = TextStyle(
+                        fontSize = (baseFontSize.value - 1f).sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = (baseFontSize.value * 1.4f).sp,
+                    ),
+                    onLinkClick = onLinkClick,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
         is MdBlock.TaskListItem -> {
-            val annotated = remember(block.rawInline, primary, extraColors) {
-                RichSpanCodec.decodeInline(block.rawInline).toAnnotatedString(primary, extraColors)
+            val annotated = remember(block.rawInline, primary, extraColors, findQuery) {
+                RichSpanCodec.decodeInline(block.rawInline).toAnnotatedString(primary, extraColors, findQuery)
             }
             Row(
                 modifier = Modifier
@@ -241,8 +296,8 @@ fun RenderPreviewBlock(
         }
 
         is MdBlock.BulletListItem -> {
-            val annotated = remember(block.rawInline, primary, extraColors) {
-                RichSpanCodec.decodeInline(block.rawInline).toAnnotatedString(primary, extraColors)
+            val annotated = remember(block.rawInline, primary, extraColors, findQuery) {
+                RichSpanCodec.decodeInline(block.rawInline).toAnnotatedString(primary, extraColors, findQuery)
             }
             Row(
                 modifier = Modifier
@@ -273,8 +328,8 @@ fun RenderPreviewBlock(
         }
 
         is MdBlock.OrderedListItem -> {
-            val annotated = remember(block.rawInline, primary, extraColors) {
-                RichSpanCodec.decodeInline(block.rawInline).toAnnotatedString(primary, extraColors)
+            val annotated = remember(block.rawInline, primary, extraColors, findQuery) {
+                RichSpanCodec.decodeInline(block.rawInline).toAnnotatedString(primary, extraColors, findQuery)
             }
             Row(
                 modifier = Modifier
@@ -305,8 +360,8 @@ fun RenderPreviewBlock(
         }
 
         is MdBlock.Blockquote -> {
-            val annotated = remember(block.rawInline, primary, extraColors) {
-                RichSpanCodec.decodeInline(block.rawInline).toAnnotatedString(primary, extraColors)
+            val annotated = remember(block.rawInline, primary, extraColors, findQuery) {
+                RichSpanCodec.decodeInline(block.rawInline).toAnnotatedString(primary, extraColors, findQuery)
             }
             Row(
                 modifier = Modifier
@@ -334,59 +389,46 @@ fun RenderPreviewBlock(
             }
         }
 
+        is MdBlock.MathBlock -> {
+            if (enableMathSvg) {
+                DisableSelection {
+                    NativeMathSvgCard(
+                        latex = block.latex,
+                        fgColor = onSurface,
+                        fontSizeSp = baseFontSize.value,
+                        onZoomImage = onZoomImage,
+                    )
+                }
+            } else {
+                CodeBlockCard(
+                    language = "latex",
+                    code = block.latex,
+                    baseFontSize = baseFontSize,
+                    isDark = isDark,
+                    onCopiedToast = onCopiedToast,
+                )
+            }
+        }
+
         is MdBlock.CodeBlock -> {
-            val clipboard = LocalClipboardManager.current
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(extraColors.codeBg)
-                    .border(1.dp, extraColors.codeBorder, RoundedCornerShape(10.dp)),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = block.language.ifBlank { "code" },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(block.code))
-                            onCopiedToast()
-                        },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
-                            contentDescription = "复制代码",
-                            modifier = Modifier.size(15.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                HorizontalDivider(color = extraColors.codeBorder)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(12.dp),
-                ) {
-                    Text(
-                        text = block.code,
-                        style = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = (baseFontSize.value - 1.5f).coerceAtLeast(12f).sp,
-                            color = onSurface,
-                            lineHeight = 20.sp,
-                        ),
+            if (enableMermaidSvg && block.language.equals("mermaid", ignoreCase = true)) {
+                DisableSelection {
+                    NativeMermaidSvgCard(
+                        source = block.code,
+                        isDark = isDark,
+                        baseFontSize = baseFontSize,
+                        onZoomImage = onZoomImage,
+                        onCopiedToast = onCopiedToast,
                     )
                 }
+            } else {
+                CodeBlockCard(
+                    language = block.language,
+                    code = block.code,
+                    baseFontSize = baseFontSize,
+                    isDark = isDark,
+                    onCopiedToast = onCopiedToast,
+                )
             }
         }
 
@@ -408,7 +450,281 @@ fun RenderPreviewBlock(
                 baseFontSize = baseFontSize,
                 onLinkClick = onLinkClick,
                 onRowClick = onTableRowClick?.let { cb -> { rowIdx -> cb(block, rowIdx) } },
+                findQuery = findQuery,
             )
+        }
+    }
+}
+
+@Composable
+private fun CodeBlockCard(
+    language: String,
+    code: String,
+    baseFontSize: TextUnit,
+    isDark: Boolean,
+    onCopiedToast: () -> Unit,
+) {
+    val extraColors = LocalJotColors.current
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val clipboard = LocalClipboardManager.current
+    val highlighted = remember(code, language, isDark) {
+        CodeSyntaxHighlighter.highlight(code, language, isDark)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(extraColors.codeBg)
+            .border(1.dp, extraColors.codeBorder, RoundedCornerShape(10.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = language.ifBlank { "code" },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            DisableSelection {
+                IconButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(code))
+                        onCopiedToast()
+                    },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = "复制代码",
+                        modifier = Modifier.size(15.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = extraColors.codeBorder)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(12.dp),
+        ) {
+            Text(
+                text = highlighted,
+                style = TextStyle(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = (baseFontSize.value - 1.5f).coerceAtLeast(12f).sp,
+                    color = onSurface,
+                    lineHeight = 20.sp,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+fun NativeMathSvgCard(
+    latex: String,
+    fgColor: Color,
+    fontSizeSp: Float,
+    onZoomImage: (Any) -> Unit,
+) {
+    val context = LocalContext.current
+    val extraColors = LocalJotColors.current
+    val fgHex = remember(fgColor) {
+        val argb = fgColor.toArgb()
+        String.format("#%06X", 0xFFFFFF and argb)
+    }
+    var svgXml by remember(latex, fgHex, fontSizeSp) { mutableStateOf<String?>(null) }
+    var failed by remember(latex) { mutableStateOf(false) }
+
+    LaunchedEffect(latex, fgHex, fontSizeSp) {
+        if (latex.isBlank()) return@LaunchedEffect
+        runCatching {
+            JotRepository.renderMathSvg(latex, display = true, fgHex = fgHex, fontSize = fontSizeSp)
+        }.onSuccess { svg ->
+            svgXml = svg
+            failed = false
+        }.onFailure {
+            failed = true
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = extraColors.codeBg.copy(alpha = 0.65f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, extraColors.codeBorder),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        val svg = svgXml
+        if (svg != null && svg.contains("<svg")) {
+            val req = remember(svg, context) {
+                ImageRequest.Builder(context)
+                    .data(ByteBuffer.wrap(svg.toByteArray(Charsets.UTF_8)))
+                    .decoderFactory(SvgDecoder.Factory())
+                    .build()
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onZoomImage(req) }
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AsyncImage(
+                    model = req,
+                    contentDescription = latex,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 36.dp, max = 260.dp),
+                )
+            }
+        } else {
+            Text(
+                text = if (failed) "$$ $latex $$" else "正在渲染数学公式...",
+                style = TextStyle(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                ),
+                modifier = Modifier.padding(12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun NativeMermaidSvgCard(
+    source: String,
+    isDark: Boolean,
+    baseFontSize: TextUnit,
+    onZoomImage: (Any) -> Unit,
+    onCopiedToast: () -> Unit,
+) {
+    val context = LocalContext.current
+    val extraColors = LocalJotColors.current
+    var svgXml by remember(source, isDark) { mutableStateOf<String?>(null) }
+    var showSource by remember { mutableStateOf(false) }
+    var renderError by remember(source, isDark) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(source, isDark) {
+        if (source.isBlank()) return@LaunchedEffect
+        runCatching {
+            JotRepository.renderMermaidSvg(source, dark = isDark)
+        }.onSuccess { svg ->
+            svgXml = svg
+            renderError = null
+        }.onFailure { e ->
+            renderError = e.message
+        }
+    }
+
+    if (showSource || renderError != null) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (svgXml != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Text(
+                        text = "切换为图表视图",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { showSource = false },
+                    )
+                }
+            }
+            CodeBlockCard(
+                language = "mermaid",
+                code = source,
+                baseFontSize = baseFontSize,
+                isDark = isDark,
+                onCopiedToast = onCopiedToast,
+            )
+        }
+    } else {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = androidx.compose.foundation.BorderStroke(1.dp, extraColors.codeBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(extraColors.codeBg)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Mermaid 图表（点击可双指缩放）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = { showSource = true },
+                        modifier = Modifier.size(26.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Code,
+                            contentDescription = "查看源码",
+                            modifier = Modifier.size(15.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                HorizontalDivider(color = extraColors.codeBorder)
+                val svg = svgXml
+                if (svg != null && svg.contains("<svg")) {
+                    val req = remember(svg, context) {
+                        ImageRequest.Builder(context)
+                            .data(ByteBuffer.wrap(svg.toByteArray(Charsets.UTF_8)))
+                            .decoderFactory(SvgDecoder.Factory())
+                            .build()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onZoomImage(req) }
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AsyncImage(
+                            model = req,
+                            contentDescription = "Mermaid 图表",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 80.dp, max = 380.dp),
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ZoomIn,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(18.dp),
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("正在渲染 Mermaid 矢量图...", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
         }
     }
 }
@@ -419,13 +735,13 @@ fun NativeScrollableTable(
     baseFontSize: TextUnit,
     onLinkClick: (String) -> Unit,
     onRowClick: ((Int) -> Unit)? = null,
+    findQuery: String = "",
 ) {
     val extraColors = LocalJotColors.current
     val primary = MaterialTheme.colorScheme.primary
     val onSurface = MaterialTheme.colorScheme.onSurface
     val colCount = table.headers.size.coerceAtLeast(1)
 
-    // Estimate sensible column widths so 5-column Japanese vocab tables never crush into 1-char vertical columns
     val colWidths = remember(table) {
         (0 until colCount).map { colIdx ->
             var maxChars = displayWidthEstimate(table.headers.getOrElse(colIdx) { "" })
@@ -462,8 +778,8 @@ fun NativeScrollableTable(
             ) {
                 for (colIdx in 0 until colCount) {
                     val headerRaw = table.headers.getOrElse(colIdx) { "" }
-                    val annotated = remember(headerRaw, primary, extraColors) {
-                        RichSpanCodec.decodeInline(headerRaw).toAnnotatedString(primary, extraColors)
+                    val annotated = remember(headerRaw, primary, extraColors, findQuery) {
+                        RichSpanCodec.decodeInline(headerRaw).toAnnotatedString(primary, extraColors, findQuery)
                     }
                     Box(
                         modifier = Modifier
@@ -505,8 +821,8 @@ fun NativeScrollableTable(
                 Row(modifier = rowMod) {
                     for (colIdx in 0 until colCount) {
                         val cellRaw = row.getOrElse(colIdx) { "" }.replace("""\|""", "|")
-                        val annotated = remember(cellRaw, primary, extraColors) {
-                            RichSpanCodec.decodeInline(cellRaw).toAnnotatedString(primary, extraColors)
+                        val annotated = remember(cellRaw, primary, extraColors, findQuery) {
+                            RichSpanCodec.decodeInline(cellRaw).toAnnotatedString(primary, extraColors, findQuery)
                         }
                         Box(
                             modifier = Modifier
@@ -562,7 +878,6 @@ private fun JotImageCard(
 ) {
     val scope = rememberCoroutineScope()
     if (resourceId == null) {
-        // External HTTP(S) image
         AsyncImage(
             model = target,
             contentDescription = alt,
@@ -601,15 +916,26 @@ private fun JotImageCard(
     val st = localState
     when {
         st?.cached == true -> {
+            val context = LocalContext.current
             val file = remember(st.path) { File(st.path) }
+            val model: Any = remember(file, st.mime, context) {
+                if (st.mime.contains("svg", ignoreCase = true)) {
+                    ImageRequest.Builder(context)
+                        .data(file)
+                        .decoderFactory(SvgDecoder.Factory())
+                        .build()
+                } else {
+                    file
+                }
+            }
             AsyncImage(
-                model = file,
+                model = model,
                 contentDescription = alt.ifBlank { st.filename },
                 contentScale = ContentScale.FillWidth,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable { onZoomImage(file) },
+                    .clickable { onZoomImage(model) },
             )
         }
 
@@ -634,7 +960,6 @@ private fun JotImageCard(
         }
 
         else -> {
-            // Manual download card or retry card
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -719,6 +1044,7 @@ private fun FullscreenZoomImageDialog(
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    val isSvgReq = imageModel is ImageRequest
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -727,7 +1053,7 @@ private fun FullscreenZoomImageDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.94f))
+                .background(if (isSvgReq) MaterialTheme.colorScheme.surface else Color.Black.copy(alpha = 0.94f))
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onDoubleTap = {
@@ -742,7 +1068,7 @@ private fun FullscreenZoomImageDialog(
                 }
                 .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoom, _ ->
-                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                        val nextScale = (scale * zoom).coerceIn(1f, 6f)
                         scale = nextScale
                         offset = if (nextScale <= 1.02f) {
                             Offset.Zero
@@ -755,10 +1081,11 @@ private fun FullscreenZoomImageDialog(
         ) {
             AsyncImage(
                 model = imageModel,
-                contentDescription = "查看原图",
+                contentDescription = "双指缩放预览",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
+                    .padding(16.dp)
                     .graphicsLayer(
                         scaleX = scale,
                         scaleY = scale,
@@ -776,7 +1103,7 @@ private fun FullscreenZoomImageDialog(
                 Icon(
                     imageVector = Icons.Default.Close,
                     contentDescription = "关闭",
-                    tint = Color.White,
+                    tint = if (isSvgReq) MaterialTheme.colorScheme.onSurface else Color.White,
                 )
             }
         }

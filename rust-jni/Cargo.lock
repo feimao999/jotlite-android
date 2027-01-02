@@ -956,8 +956,8 @@ dependencies = [
 
 [[package]]
 name = "jot-core"
-version = "0.3.11"
-source = "git+https://github.com/feimao999/jotlite.git?rev=942200834c4cf1eda24b8d4739b598cba46de691#942200834c4cf1eda24b8d4739b598cba46de691"
+version = "0.4.1"
+source = "git+https://github.com/feimao999/jotlite.git?rev=422d3f7a58d797d4f3ea0be22a67d5629c9a5c24#422d3f7a58d797d4f3ea0be22a67d5629c9a5c24"
 dependencies = [
  "aes-gcm",
  "ammonia",
@@ -985,8 +985,8 @@ dependencies = [
 
 [[package]]
 name = "jot-model"
-version = "0.3.11"
-source = "git+https://github.com/feimao999/jotlite.git?rev=942200834c4cf1eda24b8d4739b598cba46de691#942200834c4cf1eda24b8d4739b598cba46de691"
+version = "0.4.1"
+source = "git+https://github.com/feimao999/jotlite.git?rev=422d3f7a58d797d4f3ea0be22a67d5629c9a5c24#422d3f7a58d797d4f3ea0be22a67d5629c9a5c24"
 dependencies = [
  "chrono",
  "serde",
@@ -997,8 +997,8 @@ dependencies = [
 
 [[package]]
 name = "jot-runtime"
-version = "0.3.11"
-source = "git+https://github.com/feimao999/jotlite.git?rev=942200834c4cf1eda24b8d4739b598cba46de691#942200834c4cf1eda24b8d4739b598cba46de691"
+version = "0.4.1"
+source = "git+https://github.com/feimao999/jotlite.git?rev=422d3f7a58d797d4f3ea0be22a67d5629c9a5c24#422d3f7a58d797d4f3ea0be22a67d5629c9a5c24"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -1009,11 +1009,12 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
 name = "jotlite-jni"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jni",
  "jot-core",
@@ -1024,6 +1025,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

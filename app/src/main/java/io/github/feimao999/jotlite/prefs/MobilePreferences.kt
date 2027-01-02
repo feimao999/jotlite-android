@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import io.github.feimao999.jotlite.ShareReceiverActivity
 import io.github.feimao999.jotlite.model.EditMode
+import io.github.feimao999.jotlite.model.NoteListDensity
 import io.github.feimao999.jotlite.model.NoteSortOption
 import io.github.feimao999.jotlite.model.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,8 @@ data class MobilePrefsState(
     val todoNotificationsEnabled: Boolean = true,
     val preferredEditMode: EditMode = EditMode.WYSIWYG,
     val noteSort: NoteSortOption = NoteSortOption.UPDATED_DESC,
+    val noteListDensity: NoteListDensity = NoteListDensity.COMPACT,
+    val folderSortByOrder: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val todosUncompletedFirst: Boolean = true,
 )
@@ -32,6 +35,7 @@ class MobilePreferences(private val appContext: Context) {
     private fun readState(): MobilePrefsState {
         val editKey = prefs.getString(KEY_EDIT_MODE, EditMode.WYSIWYG.prefKey)
         val sortKey = prefs.getString(KEY_NOTE_SORT, NoteSortOption.UPDATED_DESC.wireValue)
+        val densityKey = prefs.getString(KEY_NOTE_DENSITY, NoteListDensity.COMPACT.prefKey)
         val themeKey = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.prefKey)
         return MobilePrefsState(
             biometricEnabled = prefs.getBoolean(KEY_BIOMETRIC_ENABLED, false),
@@ -40,6 +44,8 @@ class MobilePreferences(private val appContext: Context) {
             todoNotificationsEnabled = prefs.getBoolean(KEY_TODO_NOTIFICATIONS, true),
             preferredEditMode = EditMode.entries.firstOrNull { it.prefKey == editKey } ?: EditMode.WYSIWYG,
             noteSort = NoteSortOption.entries.firstOrNull { it.wireValue == sortKey } ?: NoteSortOption.UPDATED_DESC,
+            noteListDensity = NoteListDensity.entries.firstOrNull { it.prefKey == densityKey } ?: NoteListDensity.COMPACT,
+            folderSortByOrder = prefs.getBoolean(KEY_FOLDER_SORT_BY_ORDER, false),
             themeMode = ThemeMode.entries.firstOrNull { it.prefKey == themeKey } ?: ThemeMode.SYSTEM,
             todosUncompletedFirst = prefs.getBoolean(KEY_TODOS_UNCOMPLETED_FIRST, true),
         )
@@ -88,6 +94,16 @@ class MobilePreferences(private val appContext: Context) {
         _state.value = readState()
     }
 
+    fun setNoteListDensity(density: NoteListDensity) {
+        prefs.edit().putString(KEY_NOTE_DENSITY, density.prefKey).apply()
+        _state.value = readState()
+    }
+
+    fun setFolderSortByOrder(byOrder: Boolean) {
+        prefs.edit().putBoolean(KEY_FOLDER_SORT_BY_ORDER, byOrder).apply()
+        _state.value = readState()
+    }
+
     fun setThemeMode(mode: ThemeMode) {
         prefs.edit().putString(KEY_THEME_MODE, mode.prefKey).apply()
         _state.value = readState()
@@ -100,6 +116,8 @@ class MobilePreferences(private val appContext: Context) {
         private const val KEY_TODO_NOTIFICATIONS = "todo_notifications_enabled"
         private const val KEY_EDIT_MODE = "preferred_edit_mode"
         private const val KEY_NOTE_SORT = "note_sort"
+        private const val KEY_NOTE_DENSITY = "note_density"
+        private const val KEY_FOLDER_SORT_BY_ORDER = "folder_sort_by_order"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_TODOS_UNCOMPLETED_FIRST = "todos_uncompleted_first"
     }

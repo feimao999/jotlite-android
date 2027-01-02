@@ -1,13 +1,16 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package io.github.feimao999.jotlite.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteForever
@@ -32,6 +36,7 @@ import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -41,6 +46,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,10 +62,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.feimao999.jotlite.model.FolderSummary
+import io.github.feimao999.jotlite.model.NoteListDensity
+import io.github.feimao999.jotlite.model.NoteSortOption
 import io.github.feimao999.jotlite.model.TagSummary
+import io.github.feimao999.jotlite.model.TrashedFolderSummary
 import io.github.feimao999.jotlite.model.TrashedNoteSummary
 import io.github.feimao999.jotlite.ui.MainUiState
+import io.github.feimao999.jotlite.ui.MainViewModel
 import io.github.feimao999.jotlite.ui.NotebooksSubView
 import io.github.feimao999.jotlite.util.TimeFormatters
 
@@ -70,10 +81,15 @@ private data class FlatFolderNode(
     val isExpanded: Boolean,
 )
 
+private val PRESET_FOLDER_ICONS = listOf(
+    "📁", "📚", "💼", "💡", "📝", "🎯", "🛠️", "📌", "🎓", "🏠", "💰", "✈️", "🔬", "🎨",
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NotebooksTabScreen(
     state: MainUiState,
+    viewModel: MainViewModel,
     onSelectSubView: (NotebooksSubView) -> Unit,
     onToggleExpand: (String) -> Unit,
     onOpenFolder: (String?) -> Unit,
@@ -94,9 +110,12 @@ fun NotebooksTabScreen(
     var createFolderParentId by remember { mutableStateOf<String?>(null) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var renamingFolder by remember { mutableStateOf<FolderSummary?>(null) }
+    var editingIconFolder by remember { mutableStateOf<FolderSummary?>(null) }
+    var movingFolder by remember { mutableStateOf<FolderSummary?>(null) }
     var trashingFolder by remember { mutableStateOf<FolderSummary?>(null) }
     var renamingTag by remember { mutableStateOf<TagSummary?>(null) }
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
+    var showFolderSortMenu by remember { mutableStateOf(false) }
 
     // Scoped folder or tag detail view
     val scopedFolder = state.selectedFolderId?.let { id -> state.folders.firstOrNull { it.id == id } }
@@ -106,8 +125,11 @@ fun NotebooksTabScreen(
         BackHandler {
             if (scopedFolder != null) onOpenFolder(null) else onOpenTag(null)
         }
-        val title = scopedFolder?.let { state.folderPaths[it.id] ?: it.title }
+        val titlePrefix = scopedFolder?.icon?.takeIf { it.isNotBlank() }?.let { "$it " }.orEmpty()
+        val title = scopedFolder?.let { "$titlePrefix${state.folderPaths[it.id] ?: it.title}" }
             ?: "# ${scopedTag?.title.orEmpty()}"
+        val isCustomNoteOrder = state.mobilePrefs.noteSort == NoteSortOption.CUSTOM_ORDER
+
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
                 TopAppBar(
@@ -138,7 +160,6 @@ fun NotebooksTabScreen(
                     },
                 )
 
-                // Direct sub-notebooks inside this folder (quick jump)
                 val childFolders = if (scopedFolder != null) {
                     state.folders.filter { it.parentId == scopedFolder.id }
                 } else {
@@ -168,12 +189,7 @@ fun NotebooksTabScreen(
                                         .padding(horizontal = 16.dp, vertical = 13.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Folder,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
+                                    FolderLeadingIcon(sub.icon)
                                     Spacer(Modifier.width(12.dp))
                                     Text(
                                         text = sub.title,
@@ -201,8 +217,13 @@ fun NotebooksTabScreen(
                                 NoteSummaryCompactRow(
                                     item = note,
                                     folderPath = null,
+                                    detailed = state.mobilePrefs.noteListDensity == NoteListDensity.DETAILED,
+                                    showCustomReorder = isCustomNoteOrder,
                                     onClick = { onOpenNote(note.id) },
                                     onToggleTodo = { onToggleTodo(note.id) },
+                                    onTogglePin = { viewModel.togglePinNote(note.id) },
+                                    onMoveOrderUp = { viewModel.moveNoteCustomOrder(state.scopedNotes, note.id, -1) },
+                                    onMoveOrderDown = { viewModel.moveNoteCustomOrder(state.scopedNotes, note.id, +1) },
                                 )
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                             }
@@ -224,6 +245,7 @@ fun NotebooksTabScreen(
         }
     } else {
         // Main Tab 2: Segmented header (笔记本 | 标签 | 回收站)
+        val totalTrashCount = state.trashedFolders.size + state.trashedNotes.size
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
                 title = {
@@ -234,13 +256,47 @@ fun NotebooksTabScreen(
                 },
                 actions = {
                     if (state.notebooksSubView == NotebooksSubView.TREE) {
+                        Box {
+                            IconButton(onClick = { showFolderSortMenu = true }) {
+                                Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "笔记本排序")
+                            }
+                            DropdownMenu(
+                                expanded = showFolderSortMenu,
+                                onDismissRequest = { showFolderSortMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "按名称（A→Z / 拼音）",
+                                            fontWeight = if (!state.mobilePrefs.folderSortByOrder) FontWeight.Bold else FontWeight.Normal,
+                                        )
+                                    },
+                                    onClick = {
+                                        showFolderSortMenu = false
+                                        viewModel.setFolderSortByOrder(false)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "按自定义顺序",
+                                            fontWeight = if (state.mobilePrefs.folderSortByOrder) FontWeight.Bold else FontWeight.Normal,
+                                        )
+                                    },
+                                    onClick = {
+                                        showFolderSortMenu = false
+                                        viewModel.setFolderSortByOrder(true)
+                                    },
+                                )
+                            }
+                        }
                         IconButton(onClick = {
                             createFolderParentId = null
                             showCreateFolderDialog = true
                         }) {
                             Icon(Icons.Default.CreateNewFolder, contentDescription = "新建笔记本")
                         }
-                    } else if (state.notebooksSubView == NotebooksSubView.TRASH && state.trashedNotes.isNotEmpty()) {
+                    } else if (state.notebooksSubView == NotebooksSubView.TRASH && totalTrashCount > 0) {
                         IconButton(onClick = { showEmptyTrashConfirm = true }) {
                             Icon(
                                 imageVector = Icons.Default.DeleteSweep,
@@ -262,7 +318,7 @@ fun NotebooksTabScreen(
                     val countSuffix = when (sub) {
                         NotebooksSubView.TREE -> " (${state.folders.size})"
                         NotebooksSubView.TAGS -> if (state.tags.isNotEmpty()) " (${state.tags.size})" else ""
-                        NotebooksSubView.TRASH -> if (state.trashedNotes.isNotEmpty()) " (${state.trashedNotes.size})" else ""
+                        NotebooksSubView.TRASH -> if (totalTrashCount > 0) " ($totalTrashCount)" else ""
                     }
                     FilterChip(
                         selected = state.notebooksSubView == sub,
@@ -300,6 +356,10 @@ fun NotebooksTabScreen(
                                             showCreateFolderDialog = true
                                         },
                                         onRename = { renamingFolder = node.folder },
+                                        onEditIcon = { editingIconFolder = node.folder },
+                                        onMoveParent = { movingFolder = node.folder },
+                                        onMoveUp = { viewModel.moveFolderSiblingOrder(node.folder.id, -1) },
+                                        onMoveDown = { viewModel.moveFolderSiblingOrder(node.folder.id, +1) },
                                         onTrash = { trashingFolder = node.folder },
                                     )
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
@@ -375,20 +435,50 @@ fun NotebooksTabScreen(
                 }
 
                 NotebooksSubView.TRASH -> {
-                    if (state.trashedNotes.isEmpty()) {
+                    if (state.trashedFolders.isEmpty() && state.trashedNotes.isEmpty()) {
                         EmptyPlaceholder("回收站为空")
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 32.dp),
                         ) {
-                            items(state.trashedNotes, key = { it.id }) { item ->
-                                TrashedNoteRow(
-                                    item = item,
-                                    onRestore = { onRestoreTrashedNote(item.id) },
-                                    onPurge = { onPurgeTrashedNote(item.id) },
-                                )
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            if (state.trashedFolders.isNotEmpty()) {
+                                item(key = "hdr_trashed_folders") {
+                                    Text(
+                                        text = "已删除的笔记本 (${state.trashedFolders.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    )
+                                }
+                                items(state.trashedFolders, key = { "tf_${it.id}" }) { tf ->
+                                    TrashedFolderRow(
+                                        item = tf,
+                                        onRestore = { viewModel.restoreTrashedFolder(tf.id) },
+                                        onPurge = { viewModel.purgeTrashedFolder(tf.id) },
+                                    )
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                }
+                            }
+                            if (state.trashedNotes.isNotEmpty()) {
+                                item(key = "hdr_trashed_notes") {
+                                    Text(
+                                        text = "已删除的笔记 (${state.trashedNotes.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    )
+                                }
+                                items(state.trashedNotes, key = { it.id }) { item ->
+                                    TrashedNoteRow(
+                                        item = item,
+                                        onRestore = { onRestoreTrashedNote(item.id) },
+                                        onPurge = { onPurgeTrashedNote(item.id) },
+                                    )
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                }
                             }
                         }
                     }
@@ -460,12 +550,127 @@ fun NotebooksTabScreen(
         )
     }
 
+    // Edit Folder Icon Dialog (Desktop Emoji Icon Parity)
+    editingIconFolder?.let { target ->
+        var iconInput by remember(target.id) { mutableStateOf(target.icon.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { editingIconFolder = null },
+            title = { Text("设置「${target.title}」图标") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = iconInput,
+                        onValueChange = { iconInput = it.take(4) },
+                        label = { Text("输入 Emoji 图标（留空恢复默认文件夹）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PRESET_FOLDER_ICONS.forEach { emoji ->
+                            AssistChip(
+                                onClick = { iconInput = emoji },
+                                label = { Text(emoji, fontSize = 18.sp) },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.updateFolderIcon(target.id, iconInput.trim().ifEmpty { null })
+                        editingIconFolder = null
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                Row {
+                    if (!target.icon.isNullOrBlank()) {
+                        TextButton(
+                            onClick = {
+                                viewModel.updateFolderIcon(target.id, null)
+                                editingIconFolder = null
+                            },
+                        ) { Text("清除图标") }
+                    }
+                    TextButton(onClick = { editingIconFolder = null }) { Text("取消") }
+                }
+            },
+        )
+    }
+
+    // Move Folder Hierarchy Sheet
+    movingFolder?.let { target ->
+        val invalidIds = remember(target.id, state.folders) {
+            collectDescendantFolderIds(target.id, state.folders) + target.id
+        }
+        val candidates = remember(invalidIds, state.folders) {
+            state.folders.filterNot { invalidIds.contains(it.id) }
+        }
+        ModalBottomSheet(onDismissRequest = { movingFolder = null }) {
+            Column(modifier = Modifier.padding(bottom = 24.dp)) {
+                Text(
+                    text = "移动「${target.title}」到父级",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+                LazyColumn(modifier = Modifier.height(340.dp)) {
+                    item(key = "__root__") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    movingFolder = null
+                                    viewModel.moveFolder(target.id, null)
+                                }
+                                .padding(horizontal = 20.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = "（设为顶级根笔记本）",
+                                fontWeight = if (target.parentId.isNullOrBlank()) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    }
+                    items(candidates, key = { it.id }) { cand ->
+                        val isCurParent = cand.id == target.parentId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    movingFolder = null
+                                    viewModel.moveFolder(target.id, cand.id)
+                                }
+                                .padding(horizontal = 20.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FolderLeadingIcon(cand.icon)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = state.folderPaths[cand.id] ?: cand.title,
+                                fontWeight = if (isCurParent) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isCurParent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Trash Folder Confirm
     trashingFolder?.let { target ->
         AlertDialog(
             onDismissRequest = { trashingFolder = null },
             title = { Text("移入回收站") },
-            text = { Text("确定要将笔记本「${target.title}」及其中的笔记移入回收站吗？") },
+            text = { Text("确定要将笔记本「${target.title}」及其中的笔记移入回收站吗？（可在回收站整本还原）") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -512,10 +717,11 @@ fun NotebooksTabScreen(
     }
 
     if (showEmptyTrashConfirm) {
+        val totalItems = state.trashedFolders.size + state.trashedNotes.size
         AlertDialog(
             onDismissRequest = { showEmptyTrashConfirm = false },
             title = { Text("清空回收站") },
-            text = { Text("确定要永久删除回收站中的全部 ${state.trashedNotes.size} 篇笔记吗？此操作无法撤销。") },
+            text = { Text("确定要永久删除回收站中的全部 $totalItems 项内容吗？此操作无法撤销。") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -531,6 +737,23 @@ fun NotebooksTabScreen(
     }
 }
 
+@Composable
+private fun FolderLeadingIcon(icon: String?) {
+    if (!icon.isNullOrBlank()) {
+        Text(
+            text = icon,
+            fontSize = 18.sp,
+        )
+    } else {
+        Icon(
+            imageVector = Icons.Default.Folder,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FolderTreeNodeRow(
@@ -540,6 +763,10 @@ private fun FolderTreeNodeRow(
     onOpen: () -> Unit,
     onCreateChild: () -> Unit,
     onRename: () -> Unit,
+    onEditIcon: () -> Unit,
+    onMoveParent: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onTrash: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -571,12 +798,7 @@ private fun FolderTreeNodeRow(
             Spacer(Modifier.width(32.dp))
         }
 
-        Icon(
-            imageVector = Icons.Default.Folder,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp),
-        )
+        FolderLeadingIcon(node.folder.icon)
         Spacer(Modifier.width(10.dp))
 
         Text(
@@ -622,6 +844,34 @@ private fun FolderTreeNodeRow(
                     },
                 )
                 DropdownMenuItem(
+                    text = { Text("设置图标 (Emoji)") },
+                    onClick = {
+                        menuOpen = false
+                        onEditIcon()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("移动到父级笔记本...") },
+                    onClick = {
+                        menuOpen = false
+                        onMoveParent()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("同级上移") },
+                    onClick = {
+                        menuOpen = false
+                        onMoveUp()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("同级下移") },
+                    onClick = {
+                        menuOpen = false
+                        onMoveDown()
+                    },
+                )
+                DropdownMenuItem(
                     text = { Text("移入回收站", color = MaterialTheme.colorScheme.error) },
                     onClick = {
                         menuOpen = false
@@ -629,6 +879,57 @@ private fun FolderTreeNodeRow(
                     },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun TrashedFolderRow(
+    item: TrashedFolderSummary,
+    onRestore: () -> Unit,
+    onPurge: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Default.Folder,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "${item.title.ifBlank { "无标题笔记本" }} (${item.noteCount} 篇)",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "整本删除于 ${TimeFormatters.formatCompact(item.deletedTime)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        IconButton(onClick = onRestore) {
+            Icon(
+                imageVector = Icons.Default.RestoreFromTrash,
+                contentDescription = "整本还原",
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
+        IconButton(onClick = onPurge) {
+            Icon(
+                imageVector = Icons.Default.DeleteForever,
+                contentDescription = "永久删除笔记本",
+                tint = MaterialTheme.colorScheme.error,
+            )
         }
     }
 }
@@ -674,6 +975,22 @@ private fun TrashedNoteRow(
             )
         }
     }
+}
+
+private fun collectDescendantFolderIds(rootId: String, folders: List<FolderSummary>): Set<String> {
+    val childrenMap = folders.groupBy { it.parentId }
+    val out = HashSet<String>()
+    val stack = ArrayDeque<String>()
+    stack.add(rootId)
+    while (stack.isNotEmpty()) {
+        val cur = stack.removeLast()
+        for (child in childrenMap[cur].orEmpty()) {
+            if (out.add(child.id)) {
+                stack.add(child.id)
+            }
+        }
+    }
+    return out
 }
 
 private fun flattenFolderTree(

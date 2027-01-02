@@ -1,6 +1,6 @@
 [package]
 name = "jotlite-jni"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/feimao999/jotlite-android"
@@ -11,14 +11,15 @@ name = "jotlite_jni"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-jot-model = { git = "https://github.com/feimao999/jotlite.git", rev = "942200834c4cf1eda24b8d4739b598cba46de691" }
-jot-core = { git = "https://github.com/feimao999/jotlite.git", rev = "942200834c4cf1eda24b8d4739b598cba46de691" }
-jot-runtime = { git = "https://github.com/feimao999/jotlite.git", rev = "942200834c4cf1eda24b8d4739b598cba46de691", default-features = false }
+jot-model = { git = "https://github.com/feimao999/jotlite.git", rev = "422d3f7a58d797d4f3ea0be22a67d5629c9a5c24" }
+jot-core = { git = "https://github.com/feimao999/jotlite.git", rev = "422d3f7a58d797d4f3ea0be22a67d5629c9a5c24" }
+jot-runtime = { git = "https://github.com/feimao999/jotlite.git", rev = "422d3f7a58d797d4f3ea0be22a67d5629c9a5c24", default-features = false }
 jni = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"

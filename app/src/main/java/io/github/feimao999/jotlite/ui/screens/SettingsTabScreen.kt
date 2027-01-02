@@ -9,6 +9,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -19,18 +20,30 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.EnhancedEncryption
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
@@ -42,10 +55,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,9 +75,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import io.github.feimao999.jotlite.BuildConfig
@@ -69,6 +89,7 @@ import io.github.feimao999.jotlite.model.ThemeMode
 import io.github.feimao999.jotlite.security.BiometricLockHelper
 import io.github.feimao999.jotlite.ui.MainUiState
 import io.github.feimao999.jotlite.ui.MainViewModel
+import io.github.feimao999.jotlite.util.ImageCompressor
 import io.github.feimao999.jotlite.util.TimeFormatters
 import kotlin.math.roundToInt
 
@@ -79,7 +100,12 @@ fun SettingsTabScreen(
     viewModel: MainViewModel,
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val activity = context as? FragmentActivity
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshMaintenanceData()
+    }
 
     var syncTarget by remember(state.settings.syncTarget) {
         mutableStateOf(state.settings.syncTarget.ifBlank { "none" })
@@ -94,9 +120,21 @@ fun SettingsTabScreen(
     var webdavUser by remember(state.settings.webdavUsername) { mutableStateOf(state.settings.webdavUsername) }
     var webdavPass by remember(state.settings.webdavPassword) { mutableStateOf(state.settings.webdavPassword) }
     var ignoreTls by remember(state.settings.netIgnoreTlsErrors) { mutableStateOf(state.settings.netIgnoreTlsErrors) }
+    var proxyEnabled by remember(state.settings.netProxyEnabled) { mutableStateOf(state.settings.netProxyEnabled) }
+    var proxyUrl by remember(state.settings.netProxyUrl) { mutableStateOf(state.settings.netProxyUrl) }
 
-    // Clear stale sync error banner when switching sync targets / modes
-    var showE2eeDialog by remember { mutableStateOf<String?>(null) } // "unlock" | "enable" | "disable"
+    // Dialog / Sheet states
+    var showE2eeDialog by remember { mutableStateOf<String?>(null) } // "unlock" | "enable" | "disable" | "change" | "recover"
+    var exportedRecoveryKey by remember { mutableStateOf<String?>(null) }
+    var showVaultLockDialog by remember { mutableStateOf<String?>(null) } // "enable" | "disable"
+    var showImportFormatDialog by remember { mutableStateOf(false) }
+    var pendingImportFormat by remember { mutableStateOf("jex") }
+    var pendingExportFormat by remember { mutableStateOf("jex") }
+    var pendingBackupCopyPath by remember { mutableStateOf<String?>(null) }
+    var showBackupsSheet by remember { mutableStateOf(false) }
+    var showAttachmentsSheet by remember { mutableStateOf(false) }
+    var showDangerSyncActionConfirm by remember { mutableStateOf<String?>(null) } // "reupload" | "resync"
+
     var fontSizeSlider by remember(state.settings.editorFontSize) {
         mutableFloatStateOf(state.settings.editorFontSize.coerceIn(14, 22).toFloat())
     }
@@ -111,6 +149,8 @@ fun SettingsTabScreen(
         webdavUser = state.settings.webdavUsername
         webdavPass = state.settings.webdavPassword
         ignoreTls = state.settings.netIgnoreTlsErrors
+        proxyEnabled = state.settings.netProxyEnabled
+        proxyUrl = state.settings.netProxyUrl
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -119,6 +159,28 @@ fun SettingsTabScreen(
         viewModel.setTodoNotificationsEnabled(granted)
         if (!granted) {
             viewModel.showMessage("未授予通知权限，待办到期提醒将无法弹出")
+        }
+    }
+
+    val importFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importFileFromUri(uri, pendingImportFormat)
+        }
+    }
+
+    val exportFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*"),
+    ) { destUri ->
+        if (destUri != null) {
+            val backupSrc = pendingBackupCopyPath
+            if (backupSrc != null) {
+                pendingBackupCopyPath = null
+                viewModel.copyLocalBackupToUri(backupSrc, destUri)
+            } else {
+                viewModel.exportToUri(destUri, format = pendingExportFormat)
+            }
         }
     }
 
@@ -132,6 +194,8 @@ fun SettingsTabScreen(
         webdavUsername = webdavUser.trim(),
         webdavPassword = webdavPass,
         netIgnoreTlsErrors = ignoreTls,
+        netProxyEnabled = proxyEnabled,
+        netProxyUrl = proxyUrl.trim(),
     )
 
     fun openAuthBrowser(url: String) {
@@ -198,21 +262,24 @@ fun SettingsTabScreen(
                             },
                         )
                     }
-                    Button(
-                        onClick = { viewModel.triggerSyncNow() },
-                        enabled = !state.isSyncing && state.settings.syncTarget != "none",
-                    ) {
-                        if (state.isSyncing) {
+                    if (state.isSyncing) {
+                        OutlinedButton(onClick = { viewModel.cancelSyncNow() }) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
                             )
-                        } else {
-                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("取消同步")
                         }
-                        Spacer(Modifier.width(6.dp))
-                        Text("立即同步")
+                    } else {
+                        Button(
+                            onClick = { viewModel.triggerSyncNow() },
+                            enabled = state.settings.syncTarget != "none",
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("立即同步")
+                        }
                     }
                 }
             }
@@ -284,6 +351,21 @@ fun SettingsTabScreen(
                             checked = ignoreTls,
                             onCheckedChange = { ignoreTls = it },
                         )
+                        SettingsSwitchRow(
+                            title = "启用网络代理",
+                            subtitle = "为同步与更新请求指定 HTTP / SOCKS5 代理",
+                            checked = proxyEnabled,
+                            onCheckedChange = { proxyEnabled = it },
+                        )
+                        if (proxyEnabled) {
+                            OutlinedTextField(
+                                value = proxyUrl,
+                                onValueChange = { proxyUrl = it },
+                                label = { Text("代理地址（如 http://127.0.0.1:7890）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -371,6 +453,21 @@ fun SettingsTabScreen(
                         checked = ignoreTls,
                         onCheckedChange = { ignoreTls = it },
                     )
+                    SettingsSwitchRow(
+                        title = "启用网络代理",
+                        subtitle = "为 WebDAV 同步指定代理",
+                        checked = proxyEnabled,
+                        onCheckedChange = { proxyEnabled = it },
+                    )
+                    if (proxyEnabled) {
+                        OutlinedTextField(
+                            value = proxyUrl,
+                            onValueChange = { proxyUrl = it },
+                            label = { Text("代理地址（如 http://127.0.0.1:7890）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -415,11 +512,22 @@ fun SettingsTabScreen(
                             )
                         }
                     }
+                    SettingsSwitchRow(
+                        title = "防误删保护 (Fail-safe)",
+                        subtitle = "当远端突然要求清空大量本地笔记时中止同步，防止误删全库",
+                        checked = state.settings.syncWipeOutFailSafe,
+                        onCheckedChange = {
+                            viewModel.saveSettings(
+                                state.settings.copy(syncWipeOutFailSafe = it),
+                                showSavedToast = false,
+                            )
+                        },
+                    )
                 }
             }
 
-            // ==================== 3. Attachments & Image Compression ====================
-            SettingsSectionCard(title = "附件缓存与图片压缩") {
+            // ==================== 3. Attachments, Cleanup & Image Compression ====================
+            SettingsSectionCard(title = "附件缓存、清理与图片压缩") {
                 Text(
                     text = "同步附件下载方式",
                     style = MaterialTheme.typography.bodyMedium,
@@ -446,11 +554,34 @@ fun SettingsTabScreen(
                     }
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.downloadAllMissingAttachments() },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("缓存全部缺失附件")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.refreshMaintenanceData()
+                            showAttachmentsSheet = true
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("附件管理 (${state.resourceUsages.size})")
+                    }
+                }
+
                 OutlinedButton(
-                    onClick = { viewModel.downloadAllMissingAttachments() },
+                    onClick = { viewModel.cleanupUnusedResources() },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("一键离线缓存全部缺失图片附件")
+                    Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("一键清理无笔记引用的孤立附件")
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -480,8 +611,110 @@ fun SettingsTabScreen(
                 }
             }
 
-            // ==================== 4. End-to-End Encryption (E2EE) ====================
-            SettingsSectionCard(title = "端到端加密 (E2EE)") {
+            // ==================== 4. Import, Export & Local Auto-Backup ====================
+            SettingsSectionCard(title = "数据导入、导出与本地自动备份") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { showImportFormatDialog = true },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("导入 (.jex / .md...)")
+                    }
+                    Button(
+                        onClick = {
+                            pendingBackupCopyPath = null
+                            pendingExportFormat = "jex"
+                            exportFileLauncher.launch("jotlite-export.jex")
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("导出全库 (.jex)")
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                SettingsSwitchRow(
+                    title = "定时自动生成本地 .jex 备份",
+                    subtitle = "在应用运行期间按周期自动备份全库数据并清理超期旧备份",
+                    checked = state.settings.backupEnabled,
+                    onCheckedChange = {
+                        viewModel.saveSettings(
+                            state.settings.copy(backupEnabled = it),
+                            showSavedToast = false,
+                        )
+                    },
+                )
+
+                if (state.settings.backupEnabled) {
+                    Text(
+                        text = "自动备份间隔与保留份数",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(12 to "每 12 小时", 24 to "每 24 小时", 72 to "每 3 天").forEach { (hrs, label) ->
+                            FilterChip(
+                                selected = state.settings.backupIntervalHours == hrs,
+                                onClick = {
+                                    viewModel.saveSettings(
+                                        state.settings.copy(backupIntervalHours = hrs),
+                                        showSavedToast = false,
+                                    )
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                        listOf(3 to "保留 3 份", 7 to "保留 7 份", 14 to "保留 14 份").forEach { (keep, label) ->
+                            FilterChip(
+                                selected = state.settings.backupKeepCount == keep,
+                                onClick = {
+                                    viewModel.saveSettings(
+                                        state.settings.copy(backupKeepCount = keep),
+                                        showSavedToast = false,
+                                    )
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.runLocalBackupNow() },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("立即备份一次")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.refreshMaintenanceData()
+                            showBackupsSheet = true
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("备份列表 (${state.localBackups.size})")
+                    }
+                }
+            }
+
+            // ==================== 5. End-to-End Encryption (E2EE) & Local Vault Lock ====================
+            SettingsSectionCard(title = "端到端加密 (E2EE) 与本地库加密锁") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = if (state.e2eeStatus.enabled && !state.e2eeStatus.unlocked) {
@@ -494,9 +727,9 @@ fun SettingsTabScreen(
                     )
                     Spacer(Modifier.width(10.dp))
                     val statusDesc = when {
-                        !state.e2eeStatus.enabled -> "未启用（若服务器已开启加密，同步后会自动识别并提示输入主密码）"
-                        state.e2eeStatus.unlocked -> "已启用并已解锁（共 ${state.e2eeStatus.masterKeyCount} 把主密钥）"
-                        else -> "已启用 · 密钥待解锁（请点击下方输入主密码解锁）"
+                        !state.e2eeStatus.enabled -> "同步端到端加密：未启用（若服务器已开启加密，同步后会自动识别并提示输入主密码）"
+                        state.e2eeStatus.unlocked -> "同步端到端加密：已启用并已解锁（共 ${state.e2eeStatus.masterKeyCount} 把主密钥）"
+                        else -> "同步端到端加密：密钥待解锁（请点击下方输入主密码或使用恢复密钥）"
                     }
                     Text(
                         text = statusDesc,
@@ -505,7 +738,10 @@ fun SettingsTabScreen(
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     if (!state.e2eeStatus.enabled) {
                         OutlinedButton(onClick = { showE2eeDialog = "enable" }) {
                             Text("启用端到端加密")
@@ -515,15 +751,69 @@ fun SettingsTabScreen(
                             Button(onClick = { showE2eeDialog = "unlock" }) {
                                 Text("输入主密码解锁")
                             }
+                            OutlinedButton(onClick = { showE2eeDialog = "recover" }) {
+                                Text("用恢复密钥重置密码")
+                            }
+                        } else {
+                            OutlinedButton(onClick = { showE2eeDialog = "change" }) {
+                                Text("修改主密码")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.exportE2eeRecoveryKey { key ->
+                                        exportedRecoveryKey = key
+                                    }
+                                },
+                            ) {
+                                Text("导出 68 位恢复密钥")
+                            }
                         }
                         OutlinedButton(onClick = { showE2eeDialog = "disable" }) {
                             Text("关闭加密")
                         }
                     }
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                // Local SQLite Vault Lock (`jotlite.db.enc`, matching Desktop v0.4.0+)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.EnhancedEncryption,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("本地数据库加密与启动口令锁 (Vault Lock)", fontWeight = FontWeight.Medium)
+                        Text(
+                            text = if (state.vaultLockStatus.enabled) {
+                                "已启用 · 锁定或退出时自动将本地 jotlite.db 加密封存为 jotlite.db.enc"
+                            } else {
+                                "未启用 · 开启后使用 Argon2id + AES-256-GCM 静态加密本机数据库文件"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!state.vaultLockStatus.enabled) {
+                        OutlinedButton(onClick = { showVaultLockDialog = "enable" }) {
+                            Text("启用本地库加密锁")
+                        }
+                    } else {
+                        Button(onClick = { viewModel.sealAndLockLocalVaultNow() }) {
+                            Text("立即加密封存并锁定")
+                        }
+                        OutlinedButton(onClick = { showVaultLockDialog = "disable" }) {
+                            Text("关闭本地库锁")
+                        }
+                    }
+                }
             }
 
-            // ==================== 5. Pure Fingerprint Lock & System Integration ====================
+            // ==================== 6. Pure Fingerprint Lock & System Integration ====================
             SettingsSectionCard(title = "隐私安全与系统集成") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -610,7 +900,153 @@ fun SettingsTabScreen(
                 )
             }
 
-            // ==================== 6. Appearance & About ====================
+            // ==================== 7. Markdown, History & Trash Retention ====================
+            SettingsSectionCard(title = "Markdown 渲染、历史版本与回收站") {
+                SettingsSwitchRow(
+                    title = "原生渲染 LaTeX 数学公式 ($$...$$)",
+                    subtitle = "使用纯 Rust 引擎渲染高清矢量数学公式（零 WebView）",
+                    checked = state.settings.markdown.katex,
+                    onCheckedChange = {
+                        viewModel.saveSettings(
+                            state.settings.copy(markdown = state.settings.markdown.copy(katex = it)),
+                            showSavedToast = false,
+                        )
+                    },
+                )
+                SettingsSwitchRow(
+                    title = "原生渲染 Mermaid 图表 (```mermaid)",
+                    subtitle = "使用纯 Rust 引擎渲染流程图、时序图等矢量图表（支持双指缩放）",
+                    checked = state.settings.markdown.mermaid,
+                    onCheckedChange = {
+                        viewModel.saveSettings(
+                            state.settings.copy(markdown = state.settings.markdown.copy(mermaid = it)),
+                            showSavedToast = false,
+                        )
+                    },
+                )
+                SettingsSwitchRow(
+                    title = "保留笔记历史版本快照",
+                    subtitle = "编辑笔记时自动保存历史版本，支持 LCS 差异对比与一键恢复",
+                    checked = state.settings.revisionEnabled,
+                    onCheckedChange = {
+                        viewModel.saveSettings(
+                            state.settings.copy(revisionEnabled = it),
+                            showSavedToast = false,
+                        )
+                    },
+                )
+                if (state.settings.revisionEnabled) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(30 to "历史保留 30 天", 90 to "历史保留 90 天", 180 to "历史保留 180 天").forEach { (days, label) ->
+                            FilterChip(
+                                selected = state.settings.revisionTtlDays == days,
+                                onClick = {
+                                    viewModel.saveSettings(
+                                        state.settings.copy(revisionTtlDays = days),
+                                        showSavedToast = false,
+                                    )
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+
+                SettingsSwitchRow(
+                    title = "自动清理过期回收站项目",
+                    subtitle = "启动时自动清理超过保留天数的已删除笔记",
+                    checked = state.settings.trashAutoDelete,
+                    onCheckedChange = {
+                        viewModel.saveSettings(
+                            state.settings.copy(trashAutoDelete = it),
+                            showSavedToast = false,
+                        )
+                    },
+                )
+                if (state.settings.trashAutoDelete) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(30 to "回收站保留 30 天", 90 to "回收站保留 90 天", 180 to "回收站保留 180 天").forEach { (days, label) ->
+                            FilterChip(
+                                selected = state.settings.trashTtlDays == days,
+                                onClick = {
+                                    viewModel.saveSettings(
+                                        state.settings.copy(trashTtlDays = days),
+                                        showSavedToast = false,
+                                    )
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ==================== 8. Sync Diagnostics & Advanced Maintenance ====================
+            SettingsSectionCard(title = "同步状态诊断与数据维护") {
+                val diag = state.syncDiagnostics
+                if (diag != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "笔记：${diag.notes} 篇（待办 ${diag.todos}） · 笔记本：${diag.folders} · 标签：${diag.tags}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                text = "附件：${diag.resources} 个（共 ${ImageCompressor.formatSize(diag.totalResourceBytes)}） · 数据库：${ImageCompressor.formatSize(diag.dbSizeBytes)}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                text = "历史快照：${diag.revisions} · 待上传队列：${diag.dirtyItems} · 冲突：${diag.conflicts} · 同步游标：${diag.syncCursor}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.runDatabaseIntegrityCheck() },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("完整性自检") }
+                    OutlinedButton(
+                        onClick = {
+                            pendingBackupCopyPath = null
+                            pendingExportFormat = "diag"
+                            exportFileLauncher.launch("jotlite-diagnostics.txt")
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("导出诊断报告") }
+                }
+
+                if (state.settings.syncTarget != "none") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { showDangerSyncActionConfirm = "reupload" },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("全量重新上传") }
+                        OutlinedButton(
+                            onClick = { showDangerSyncActionConfirm = "resync" },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("清空重拉远端") }
+                    }
+                }
+            }
+
+            // ==================== 9. Appearance & About ====================
             SettingsSectionCard(title = "外观与关于") {
                 Text("界面主题", fontWeight = FontWeight.Medium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -622,6 +1058,18 @@ fun SettingsTabScreen(
                         )
                     }
                 }
+
+                SettingsSwitchRow(
+                    title = "显示笔记本与列表笔记数量",
+                    subtitle = "在顶部标题与笔记本树右侧展示笔记计数",
+                    checked = state.settings.showNoteCounts,
+                    onCheckedChange = {
+                        viewModel.saveSettings(
+                            state.settings.copy(showNoteCounts = it),
+                            showSavedToast = false,
+                        )
+                    },
+                )
 
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -654,7 +1102,7 @@ fun SettingsTabScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "纯原生 Kotlin Compose + Rust 核心 · 零 WebView",
+                            text = "纯原生 Kotlin Compose + Rust v0.4.1 核心 · 零 WebView",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -674,9 +1122,211 @@ fun SettingsTabScreen(
         }
     }
 
-    // E2EE Passphrase Dialogs
+    // Import Format Picker Dialog
+    if (showImportFormatDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportFormatDialog = false },
+            title = { Text("选择要导入的文件格式") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "jex" to "Joplin 归档包 (.jex，推荐无损迁移)",
+                        "md" to "Markdown 笔记 (.md)",
+                        "md_fm" to "Markdown + YAML Front Matter (.md)",
+                        "enex" to "Evernote 印象笔记归档 (.enex)",
+                        "html" to "HTML 网页文件 (.html)",
+                        "txt" to "纯文本文件 (.txt)",
+                    ).forEach { (fmt, label) ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showImportFormatDialog = false
+                                    pendingImportFormat = fmt
+                                    importFileLauncher.launch(arrayOf("*/*"))
+                                },
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showImportFormatDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
+    // Local Backups BottomSheet
+    if (showBackupsSheet) {
+        ModalBottomSheet(onDismissRequest = { showBackupsSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "本地 .jex 备份列表 (${state.localBackups.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(onClick = { viewModel.runLocalBackupNow() }) {
+                        Text("立即备份")
+                    }
+                }
+                if (state.localBackups.isEmpty()) {
+                    Text(
+                        text = "暂无本地备份记录，点击右上角「立即备份」生成首份全库归档。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 340.dp)) {
+                        items(state.localBackups, key = { it.path }) { bak ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = bak.filename,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${TimeFormatters.formatFull(bak.modifiedMs)} · ${ImageCompressor.formatSize(bak.sizeBytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        showBackupsSheet = false
+                                        pendingBackupCopyPath = bak.path
+                                        exportFileLauncher.launch(bak.filename)
+                                    },
+                                ) { Text("另存") }
+                                OutlinedButton(
+                                    onClick = {
+                                        showBackupsSheet = false
+                                        viewModel.restoreFromLocalBackup(bak.path)
+                                    },
+                                ) { Text("恢复") }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Attachments Usage Manager BottomSheet
+    if (showAttachmentsSheet) {
+        ModalBottomSheet(onDismissRequest = { showAttachmentsSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "全部附件管理 (${state.resourceUsages.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(onClick = { viewModel.cleanupUnusedResources() }) {
+                        Text("清理孤立附件")
+                    }
+                }
+                if (state.resourceUsages.isEmpty()) {
+                    Text(
+                        text = "当前没有任何附件记录。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                        items(state.resourceUsages, key = { it.resource.id }) { usage ->
+                            val res = usage.resource
+                            val refSummary = if (usage.referencedBy.isEmpty()) {
+                                "无笔记引用（孤立附件）"
+                            } else {
+                                "引用笔记：${usage.referencedBy.joinToString("、") { it.title.ifBlank { "无标题" } }}"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = res.filename.ifBlank { res.title.ifBlank { res.id.take(12) } },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${ImageCompressor.formatSize(res.size)} · ${if (usage.hasBlob) "已缓存" else "未下载"} · $refSummary",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (usage.referencedBy.isEmpty()) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(onClick = { viewModel.deleteResourceById(res.id) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = "删除附件",
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // E2EE Dialogs (Unlock / Enable / Disable / Change Passphrase / Recover with 68-char Key)
     showE2eeDialog?.let { mode ->
         var passInput by remember { mutableStateOf("") }
+        var secondInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showE2eeDialog = null },
             title = {
@@ -684,15 +1334,50 @@ fun SettingsTabScreen(
                     when (mode) {
                         "unlock" -> "解锁端到端加密主密钥"
                         "enable" -> "启用端到端加密"
+                        "change" -> "修改端到端加密主密码"
+                        "recover" -> "使用 68 位恢复密钥重置主密码"
                         else -> "关闭端到端加密"
                     },
                 )
             },
             text = {
-                if (mode == "disable") {
-                    Text("确定要在本地和后续同步中关闭端到端加密吗？")
-                } else {
-                    OutlinedTextField(
+                when (mode) {
+                    "disable" -> Text("确定要在本地和后续同步中关闭端到端加密吗？")
+                    "change" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = passInput,
+                            onValueChange = { passInput = it },
+                            label = { Text("当前主密码") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = secondInput,
+                            onValueChange = { secondInput = it },
+                            label = { Text("新主密码（至少 4 位）") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    "recover" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = passInput,
+                            onValueChange = { passInput = it },
+                            label = { Text("68 位恢复密钥 (XXXX-XXXX-...)") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = secondInput,
+                            onValueChange = { secondInput = it },
+                            label = { Text("设置新主密码") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    else -> OutlinedTextField(
                         value = passInput,
                         onValueChange = { passInput = it },
                         label = { Text("输入加密主密码") },
@@ -708,6 +1393,12 @@ fun SettingsTabScreen(
                         when (mode) {
                             "unlock" -> if (passInput.isNotEmpty()) viewModel.unlockE2ee(passInput)
                             "enable" -> if (passInput.isNotEmpty()) viewModel.enableE2ee(passInput)
+                            "change" -> if (passInput.isNotEmpty() && secondInput.isNotEmpty()) {
+                                viewModel.changeE2eePassphrase(passInput, secondInput)
+                            }
+                            "recover" -> if (passInput.isNotEmpty() && secondInput.isNotEmpty()) {
+                                viewModel.recoverE2eeWithRecoveryKey(passInput, secondInput)
+                            }
                             "disable" -> viewModel.disableE2ee()
                         }
                         showE2eeDialog = null
@@ -716,6 +1407,140 @@ fun SettingsTabScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showE2eeDialog = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // Exported E2EE 68-hex Recovery Key display dialog
+    exportedRecoveryKey?.let { key ->
+        AlertDialog(
+            onDismissRequest = { exportedRecoveryKey = null },
+            title = { Text("端到端加密恢复密钥") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "请妥善离线保存以下恢复密钥。忘记 E2EE 主密码时，可凭此密钥无损重置主密码：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = key,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(key))
+                        viewModel.showMessage("恢复密钥已复制到剪贴板")
+                        exportedRecoveryKey = null
+                    },
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("复制并关闭")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { exportedRecoveryKey = null }) {
+                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("关闭")
+                }
+            },
+        )
+    }
+
+    // Local Vault Lock enable / disable dialog
+    showVaultLockDialog?.let { mode ->
+        var passInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showVaultLockDialog = null },
+            title = { Text(if (mode == "enable") "启用本地数据库加密口令锁" else "关闭本地数据库加密口令锁") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (mode == "enable") {
+                            "设置本地启动口令（至少 4 位）。锁定后本地 jotlite.db 将使用 AES-256-GCM 静态加密，每次冷启动需输入口令解密。"
+                        } else {
+                            "请输入当前本地库口令以验证并关闭静态加密："
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = passInput,
+                        onValueChange = { passInput = it },
+                        label = { Text("本地库启动口令") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (passInput.isNotEmpty()) {
+                            if (mode == "enable") {
+                                viewModel.enableLocalVaultLock(passInput)
+                            } else {
+                                viewModel.disableLocalVaultLock(passInput)
+                            }
+                            showVaultLockDialog = null
+                        }
+                    },
+                ) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showVaultLockDialog = null }) { Text("取消") }
+            },
+        )
+    }
+
+    // Dangerous sync maintenance confirm dialog
+    showDangerSyncActionConfirm?.let { action ->
+        val isReupload = action == "reupload"
+        AlertDialog(
+            onDismissRequest = { showDangerSyncActionConfirm = null },
+            title = { Text(if (isReupload) "全量重新上传本地数据" else "清空本地并重新拉取") },
+            text = {
+                Text(
+                    if (isReupload) {
+                        "将本地所有笔记、笔记本、标签与附件重新标记为待上传并立即同步到服务器。确定继续吗？"
+                    } else {
+                        "将清空本机数据库，并从远程同步服务器完整重新下载全部数据（未同步的本地改动将丢失）。确定继续吗？"
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDangerSyncActionConfirm = null
+                        if (isReupload) {
+                            viewModel.reuploadAllLocalData()
+                        } else {
+                            viewModel.clearLocalAndRedownloadFromRemote()
+                        }
+                    },
+                ) {
+                    Text(
+                        text = if (isReupload) "确认全量重传" else "确认清空并重拉",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDangerSyncActionConfirm = null }) { Text("取消") }
             },
         )
     }

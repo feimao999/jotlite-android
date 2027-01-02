@@ -4,25 +4,26 @@
 [![Release](https://img.shields.io/github/v/release/feimao999/jotlite-android?label=Release)](https://github.com/feimao999/jotlite-android/releases)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](./LICENSE)
 
-**JotLite Android** 是 [JotLite 生态](https://github.com/feimao999/jotlite) 的纯原生安卓客户端，采用 **Kotlin + Jetpack Compose（Material 3）** 与 **纯 Rust 核心库（`jot-core` / `jot-runtime`）** 构建，**全程零 WebView**，启动迅速、占用极低，并与桌面端（Windows / Linux）及自建同步服务端（[`jotlite-server`](https://github.com/feimao999/jotlite-server)）100% 无缝互通。
+**JotLite Android** 是 [JotLite 生态](https://github.com/feimao999/jotlite) 的纯原生安卓客户端，采用 **Kotlin + Jetpack Compose（Material 3）** 与 **纯 Rust 核心库（`jot-core` / `jot-runtime` v0.4.1）** 构建，**全程零 WebView**，启动迅速、占用极低，并与桌面端（Windows / Linux）及自建同步服务端（[`jotlite-server`](https://github.com/feimao999/jotlite-server)）100% 功能与协议互通。
 
 ---
 
 ## 核心特性
 
-- **零 WebView 纯原生架构**：界面层使用原生 Jetpack Compose（Material 3，支持跟随系统 / 浅色 / 深色 / 纯黑 OLED），底层通过 JNI 直接复用 [`feimao999/jotlite`](https://github.com/feimao999/jotlite) 的 SQLite + FTS5 存储与同步核心。
-- **现代底部四栏导航**：**笔记**、**笔记本**（多级树状折叠、标签与回收站切换）、**待办**（支持到期系统通知提醒）、**设置**，彻底告别侧滑抽屉与全面屏返回手势冲突。
+- **零 WebView 纯原生架构**：界面层使用原生 Jetpack Compose（Material 3，支持跟随系统 / 浅色 / 深色 / 纯黑 OLED），底层通过 JNI 直接复用 [`feimao999/jotlite`](https://github.com/feimao999/jotlite) `v0.4.1` 的 SQLite + FTS5 存储与同步核心。
+- **现代底部四栏导航与桌面端全功能对齐**：
+  - **笔记**：跨端置顶（`is_pinned`）、长按多选批量操作（批量移动、加/删标签、合并多篇笔记、批量删除）、紧凑单行 / 详细摘要视图切换、自定义排序、无视 Markdown 格式的全文检索、完整筛选胶囊与保存常用搜索（Saved Searches）、从跨端同步模板（`#template`）新建。
+  - **笔记本**：多级树状折叠、Emoji 自定义图标、移动父级层级、同级自定义排序、标签管理，以及支持**整本还原已删笔记本**的回收站。
+  - **待办**：未完成置顶、到期提醒设置与系统通知提醒。
+  - **设置**：导入导出、定时本地自动备份、附件使用管理与孤立附件清理、同步状态诊断与完整性自检。
 - **阅读预览 + 双模无损编辑**：
-  - **阅读预览模式（默认打开防误触）**：原生渲染多列 GFM 表格（平滑横向滑动、`<br>` 单元格换行）、`==高亮==`、`&nbsp;` 空行、`* * *` 分割线、任务复选框直接点按勾选、图片双指缩放预览。
-  - **所见即所得（可视化）编辑模式**：正文隐藏 Markdown 符号原地改字；**点按多列表格任意一行直接弹出纵向表单编辑卡片**，手机窄屏改表清晰不乱且绝不破坏排版。
-  - **Markdown 源码编辑模式**：原生语法着色 + 软键盘上方快捷格式栏（撤销/重做、粗体、斜体、`==高亮==`、标题、待办、表格符号、拍照/相册插图）。
-- **省电前台同步与按需附件缓存**：
-  - 支持 **JotLite 自建服务器**（普通账号密码 + **Authentik / OIDC 单点登录**）、**WebDAV** 与 **端到端加密（E2EE）**。
-  - 仅在打开 App 前台期间及保存修改时自动增量同步，**切出或关闭 App 后零后台常驻、零耗电**。
-  - 默认启用 **按需自动下载图片附件**（秒拉全部文字笔记，点开带图笔记再自动拉取并本地缓存，也支持一键离线缓存全部附件）。
-- **纯指纹锁与隐私集成**：
-  - **纯系统指纹识别解锁**（限定硬件生物识别，绝不回退弹出系统锁屏密码框），支持 `立即 / 1 分钟 / 5 分钟` 切后台重锁超时，开启后自动联动多任务后台卡片防窥（`FLAG_SECURE`）。
-  - **可动态隐藏的系统分享剪藏**（关闭开关后自动从系统分享菜单彻底移除图标，绝不占位置）与 **拍照 / 相册大图插入询问压缩**。
+  - **纯原生高阶渲染（零 WebView）**：原生渲染多列 GFM 表格（支持增删行列与弹窗卡片改表）、**纯 Rust 原生 LaTeX 数学公式与 Mermaid 矢量图（支持双指缩放）**、**代码块语法高亮**、`[[WikiLink]]` 双链跳转与新建、`==高亮==`、上下标、脚注、任意文件附件按需下载与外部应用打开。
+  - **篇内工具与协作**：篇内查找与替换、章节大纲（TOC）跳转与反向链接面板、**历史版本全文预览与 LCS 差异对比（红删绿增）**、同步冲突副本差异对比与一键解决、**一键发布公开只读网页分享**、字数与阅读耗时统计属性。
+  - **所见即所得 & Markdown 源码编辑**：列表回车自动续行（`- [ ] ` / `- ` / `1. `）、快捷格式栏（撤销/重做、公式、代码块、双链、关联内链、插入任意文件附件、拍照/相册大图询问压缩）。
+- **省电前台同步与双重加密安全**：
+  - 支持 **JotLite 自建服务器**（普通账号密码 + **Authentik / OIDC 单点登录**）、**WebDAV**（支持网络代理、中途取消同步与防误删 Fail-safe）。
+  - **端到端加密（E2EE）**：支持修改主密码（无需重传历史笔记）、导出 **68 位恢复密钥** 与凭恢复密钥无损重置主密码。
+  - **本地数据库静态加密锁（Vault Lock，`jotlite.db.enc`）** + **纯系统指纹识别解锁**（联动多任务后台卡片防窥 `FLAG_SECURE`）。
 
 ---
 

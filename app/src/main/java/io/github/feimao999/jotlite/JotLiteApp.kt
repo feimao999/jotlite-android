@@ -52,11 +52,14 @@ class JotLiteApp : Application() {
                         _isBiometricLocked.value = false
                     }
 
-                    // Activate foreground-only sync (matching Joplin Android behavior)
+                    // Activate foreground-only sync (skipping auto-open if local Vault Lock requires passphrase first)
                     appScope.launch {
                         runCatching {
-                            NativeBridge.ensureInitialized(File(filesDir, "jotlite"))
-                            NativeBridge.setForeground(true)
+                            val dir = File(filesDir, "jotlite")
+                            if (!NativeBridge.isVaultLocked(dir)) {
+                                NativeBridge.ensureInitialized(dir)
+                                NativeBridge.setForeground(true)
+                            }
                         }
                     }
                 }

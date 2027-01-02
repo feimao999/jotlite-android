@@ -1,30 +1,37 @@
 //! Android JNI bridge for JotLite.
 //!
-//! Wraps `jot-runtime` (`default-features = false`, zero Web Clipper HTTP server) inside a
-//! lightweight multi-threaded Tokio runtime, providing:
+//! Wraps `jot-runtime` (`default-features = false`, zero WebView / zero Web Clipper HTTP server)
+//! inside a lightweight multi-threaded Tokio runtime, providing:
 //! - Crash-guarded JSON RPC dispatch (`nativeDispatch`)
+//! - Local Vault Lock startup verification & exit sealing (`nativeIsVaultLocked`, `nativeUnlockVault`)
 //! - Foreground-only sync lifecycle (`nativeSetForeground` — zero background battery drain when closed)
 //! - On-demand single-attachment blob fetching (`ensure_resource_blob`, `get_resource_local_state`,
 //!   `download_all_missing_blobs`) for JotLite Server, WebDAV, and E2EE
+//! - Internal `:/<32-hex>` note/attachment & `[[WikiLink]]` target resolution (`resolve_internal_link`)
 //! - Android-specific GitHub Release update checking (`check_android_updates`)
 //! - Asynchronous event callbacks (`SyncProgress`, etc.) back to Kotlin via `JavaVM`
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jstring, JNI_TRUE};
+use jni::sys::{jboolean, jstring, JNI_FALSE, JNI_TRUE};
 use jni::{JNIEnv, JavaVM};
 use jot_core::{
     check_github_latest_release, CoreError, NetOptions, Store, SyncClient, WebDavSyncClient,
 };
-use jot_model::JotId;
+use jot_model::{JotId, NoteSort};
 use jot_runtime::sync_service;
-use jot_runtime::{EventSink, JotRuntime, NoopEventSink, RuntimeEvent};
+use jot_runtime::{
+    is_vault_locked_dir, seal_vault_dir_with_key, unlock_vault_dir, EventSink, JotRuntime,
+    NoopEventSink, RuntimeEvent,
+};
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 const KV_MOBILE_DEFAULTS_APPLIED: &str = "mobile_defaults_v1";
 
@@ -77,6 +84,10 @@ fn err_envelope(msg: impl Into<String>) -> String {
 
 impl MobileEngine {
     pub fn open(data_dir: &Path, sink: Arc<dyn EventSink>) -> Result<Self, String> {
+        if is_vault_locked_dir(data_dir) {
+            return Err("VAULT_LOCKED".to_string());
+        }
+
         let tokio_rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -114,21 +125,24 @@ impl MobileEngine {
     /// Enables or stops foreground sync activity.
     /// - `active = true`: starts foreground periodic + edit-debounced sync scheduler, and triggers
     ///   an immediate incremental sync if a sync target is configured.
-    /// - `active = false`: aborts all background tasks so zero timers run while backgrounded.
+    /// - `active = false`: cancels any in-flight sync and aborts all background tasks so zero timers run while backgrounded.
     pub fn set_foreground(&self, active: bool) {
         let rt = self.runtime.clone();
         self.tokio_rt.block_on(async move {
             if active {
+                rt.sync_cancel.store(false, Ordering::SeqCst);
                 rt.start_background_services();
                 if is_sync_configured(&rt.store) {
                     let events = rt.events.clone();
                     let store = rt.store.clone();
                     let lock = rt.sync_lock.clone();
+                    let cancel = rt.sync_cancel.clone();
                     tokio::spawn(async move {
-                        let _ = sync_service::run_sync_once(&events, &store, &lock).await;
+                        let _ = sync_service::run_sync_once(&events, &store, &lock, &cancel).await;
                     });
                 }
             } else {
+                rt.sync_cancel.store(true, Ordering::SeqCst);
                 rt.shutdown().await;
             }
         });
@@ -140,11 +154,21 @@ impl MobileEngine {
             .block_on(async move { dispatch_mobile(&rt, method, params).await })
     }
 
-    pub fn shutdown(&self) {
+    pub fn shutdown_and_take_seal_info(&self) -> Option<(PathBuf, Zeroizing<[u8; 32]>)> {
         let rt = self.runtime.clone();
         self.tokio_rt.block_on(async move {
+            rt.sync_cancel.store(true, Ordering::SeqCst);
             rt.shutdown().await;
         });
+        self.runtime.take_vault_seal_info()
+    }
+}
+
+fn shutdown_and_seal_engine(eng: Arc<MobileEngine>) {
+    let seal_info = eng.shutdown_and_take_seal_info();
+    drop(eng);
+    if let Some((data_dir, key)) = seal_info {
+        let _ = seal_vault_dir_with_key(&data_dir, &key);
     }
 }
 
@@ -230,9 +254,11 @@ async fn dispatch_mobile(rt: &JotRuntime, method: &str, params: Value) -> Result
             let cached = path.is_file();
             Ok(json!({
                 "id": rid.to_hex(),
+                "exists_meta": res_opt.is_some(),
                 "cached": cached,
                 "path": path.to_string_lossy(),
                 "filename": res_opt.as_ref().map(|r| r.filename.as_str()).unwrap_or(""),
+                "title": res_opt.as_ref().map(|r| r.title.as_str()).unwrap_or(""),
                 "mime": res_opt.as_ref().map(|r| r.mime.as_str()).unwrap_or("application/octet-stream"),
                 "size": res_opt.as_ref().map(|r| r.size).unwrap_or(0),
             }))
@@ -258,6 +284,10 @@ async fn dispatch_mobile(rt: &JotRuntime, method: &str, params: Value) -> Result
                 "already_cached": skipped,
                 "failed": failed,
             }))
+        }
+        "resolve_internal_link" => {
+            let raw_target = req_str(&params, "target")?;
+            resolve_internal_link_target(rt, raw_target.trim())
         }
         "check_android_updates" => {
             let settings = rt.store.get_settings().unwrap_or_default();
@@ -286,6 +316,101 @@ async fn dispatch_mobile(rt: &JotRuntime, method: &str, params: Value) -> Result
         }
         _ => rt.dispatch_json(method, params).await,
     }
+}
+
+fn resolve_internal_link_target(rt: &JotRuntime, raw: &str) -> Result<Value, String> {
+    if let Some(wiki_raw) = raw.strip_prefix("wikilink:") {
+        let base = wiki_raw
+            .split('|')
+            .next()
+            .unwrap_or(wiki_raw)
+            .split('#')
+            .next()
+            .unwrap_or(wiki_raw)
+            .trim();
+        if base.is_empty() {
+            return Ok(json!({ "kind": "wikilink_missing", "title": "" }));
+        }
+        // Check if user wrote `[[<32-hex>]]`
+        if let Ok(direct_id) = JotId::from_str(base) {
+            if let Ok(Some(note)) = rt.store.get_note(direct_id) {
+                if note.deleted_time.is_none() {
+                    return Ok(json!({
+                        "kind": "note",
+                        "id": note.id.to_hex(),
+                        "title": note.title,
+                    }));
+                }
+            }
+        }
+        let notes = rt
+            .store
+            .list_notes(None, NoteSort::UpdatedDesc, 0, 50_000)
+            .map_err(|e| e.to_string())?;
+        let needle_lower = base.to_lowercase();
+        let found = notes
+            .iter()
+            .find(|n| n.title.trim().to_lowercase() == needle_lower)
+            .or_else(|| {
+                notes
+                    .iter()
+                    .find(|n| n.title.to_lowercase().contains(&needle_lower))
+            });
+        return if let Some(hit) = found {
+            Ok(json!({
+                "kind": "note",
+                "id": hit.id.to_hex(),
+                "title": hit.title,
+            }))
+        } else {
+            Ok(json!({
+                "kind": "wikilink_missing",
+                "title": base,
+            }))
+        };
+    }
+
+    let cleaned = raw
+        .strip_prefix(":/")
+        .or_else(|| raw.strip_prefix("jot://"))
+        .unwrap_or(raw)
+        .split('#')
+        .next()
+        .unwrap_or(raw)
+        .trim();
+
+    let Ok(jid) = JotId::from_str(cleaned) else {
+        return Ok(json!({ "kind": "missing", "id": cleaned }));
+    };
+
+    if let Some(note) = rt.store.get_note(jid).map_err(|e| e.to_string())? {
+        if note.deleted_time.is_none() {
+            return Ok(json!({
+                "kind": "note",
+                "id": jid.to_hex(),
+                "title": note.title,
+            }));
+        }
+    }
+
+    if let Some(res) = rt.store.get_resource(jid).map_err(|e| e.to_string())? {
+        let path = rt.data_dir.join("resources").join(jid.to_hex());
+        return Ok(json!({
+            "kind": "resource",
+            "id": jid.to_hex(),
+            "title": res.title,
+            "filename": res.filename,
+            "mime": res.mime,
+            "size": res.size,
+            "cached": path.is_file(),
+            "path": path.to_string_lossy(),
+        }));
+    }
+
+    Ok(json!({
+        "kind": "missing",
+        "id": jid.to_hex(),
+    }))
 }
 
 async fn fetch_single_blob_from_remote(store: &Store, id: JotId) -> Result<bool, String> {
@@ -436,6 +561,55 @@ fn to_jstring(env: &mut JNIEnv, s: &str) -> jstring {
 // ============================================================================
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_feimao999_jotlite_bridge_NativeBridge_nativeIsVaultLocked(
+    mut env: JNIEnv,
+    _class: JClass,
+    data_dir: JString,
+) -> jboolean {
+    let locked = catch_unwind(AssertUnwindSafe(|| -> bool {
+        let Ok(dir_str) = env.get_string(&data_dir) else {
+            return false;
+        };
+        let path_str: String = dir_str.into();
+        is_vault_locked_dir(Path::new(&path_str))
+    }))
+    .unwrap_or(false);
+    if locked {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_feimao999_jotlite_bridge_NativeBridge_nativeUnlockVault(
+    mut env: JNIEnv,
+    _class: JClass,
+    data_dir: JString,
+    passphrase: JString,
+) -> jstring {
+    let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<Value, String> {
+        let dir_str: String = env
+            .get_string(&data_dir)
+            .map_err(|e| format!("无效的数据目录参数: {e}"))?
+            .into();
+        let pass_str: String = env
+            .get_string(&passphrase)
+            .map_err(|e| format!("无效的口令参数: {e}"))?
+            .into();
+        unlock_vault_dir(Path::new(&dir_str), &pass_str)?;
+        Ok(json!({ "unlocked": true }))
+    }));
+
+    let resp = match outcome {
+        Ok(Ok(val)) => ok_envelope(val),
+        Ok(Err(e)) => err_envelope(e),
+        Err(_) => err_envelope("解锁本地加密数据库时发生内部异常"),
+    };
+    to_jstring(&mut env, &resp)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_github_feimao999_jotlite_bridge_NativeBridge_nativeInit(
     mut env: JNIEnv,
     _class: JClass,
@@ -465,7 +639,7 @@ pub extern "system" fn Java_io_github_feimao999_jotlite_bridge_NativeBridge_nati
 
         let mut guard = engine_slot().lock().map_err(|_| "引擎锁异常".to_string())?;
         if let Some(old) = guard.take() {
-            old.shutdown();
+            shutdown_and_seal_engine(old);
         }
         let engine = Arc::new(MobileEngine::open(Path::new(&dir_str), sink)?);
         *guard = Some(engine);
@@ -548,10 +722,9 @@ pub extern "system" fn Java_io_github_feimao999_jotlite_bridge_NativeBridge_nati
     _class: JClass,
 ) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if let Ok(mut guard) = engine_slot().lock() {
-            if let Some(eng) = guard.take() {
-                eng.shutdown();
-            }
+        let taken = engine_slot().lock().ok().and_then(|mut guard| guard.take());
+        if let Some(eng) = taken {
+            shutdown_and_seal_engine(eng);
         }
     }));
 }
@@ -562,9 +735,9 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn mobile_engine_defaults_crud_resource_state_and_foreground_toggle() {
+    fn mobile_engine_v041_features_pin_svg_links_and_vault_lock() {
         let dir = tempdir().unwrap();
-        let engine = MobileEngine::open(dir.path(), Arc::new(NoopEventSink)).unwrap();
+        let engine = Arc::new(MobileEngine::open(dir.path(), Arc::new(NoopEventSink)).unwrap());
 
         // Mobile default resource mode should be `on_demand` ("自动按需下载")
         let settings = engine.dispatch("get_settings", json!({})).unwrap();
@@ -574,7 +747,7 @@ mod tests {
         );
         assert_eq!(settings["clipper_enabled"].as_bool(), Some(false));
 
-        // Create notebook, note, and todo
+        // Create notebook and note
         let folder = engine
             .dispatch("create_folder", json!({ "title": "Study Notes" }))
             .unwrap();
@@ -586,42 +759,107 @@ mod tests {
                 json!({
                     "parent_id": fid,
                     "title": "Sample Table Note",
-                    "body": "| Term | Meaning |\n| --- | --- |\n| Rust | Systems language |"
+                    "body": "| Term | Meaning |\n| --- | --- |\n| **Rust** | ==Systems== language |"
                 }),
             )
             .unwrap();
         let nid = note["id"].as_str().unwrap().to_string();
 
-        // Attach binary image and verify local resource path state
+        // Pin note parity (v0.4.0+)
+        let pin_res = engine
+            .dispatch("toggle_pin_note", json!({ "note_id": nid }))
+            .unwrap();
+        assert_eq!(pin_res["pinned"].as_bool(), Some(true));
+        let listed = engine.dispatch("list_notes", json!({})).unwrap();
+        assert_eq!(listed[0]["is_pinned"].as_bool(), Some(true));
+
+        // Format-agnostic FTS search parity (v0.3.13+)
+        let hits = engine
+            .dispatch("search", json!({ "query": "Systems language" }))
+            .unwrap();
+        assert_eq!(hits.as_array().unwrap().len(), 1);
+        assert_eq!(hits[0]["note_id"].as_str(), Some(nid.as_str()));
+
+        // Attach non-image PDF resource and test `resolve_internal_link`
         let res = engine
             .dispatch(
                 "attach_bytes",
                 json!({
-                    "filename": "photo.jpg",
-                    "mime": "image/jpeg",
-                    "bytes": [255, 216, 255, 224]
+                    "filename": "spec.pdf",
+                    "mime": "application/pdf",
+                    "bytes": [37, 80, 68, 70]
                 }),
             )
             .unwrap();
         let rid = res["id"].as_str().unwrap().to_string();
 
-        let state = engine
-            .dispatch("get_resource_local_state", json!({ "id": rid }))
+        let resolved_res = engine
+            .dispatch(
+                "resolve_internal_link",
+                json!({ "target": format!(":/{rid}") }),
+            )
             .unwrap();
-        assert_eq!(state["exists_meta"].as_bool(), Some(true));
-        assert_eq!(state["cached"].as_bool(), Some(true));
-        assert!(Path::new(state["path"].as_str().unwrap()).is_file());
+        assert_eq!(resolved_res["kind"].as_str(), Some("resource"));
+        assert_eq!(resolved_res["filename"].as_str(), Some("spec.pdf"));
 
-        // Foreground sync lifecycle toggle should start and cleanly abort background tasks
+        let resolved_note = engine
+            .dispatch(
+                "resolve_internal_link",
+                json!({ "target": format!(":/{nid}") }),
+            )
+            .unwrap();
+        assert_eq!(resolved_note["kind"].as_str(), Some("note"));
+
+        let resolved_wiki = engine
+            .dispatch(
+                "resolve_internal_link",
+                json!({ "target": "wikilink:Sample Table Note|Alias" }),
+            )
+            .unwrap();
+        assert_eq!(resolved_wiki["kind"].as_str(), Some("note"));
+        assert_eq!(resolved_wiki["id"].as_str(), Some(nid.as_str()));
+
+        // Native pure-Rust math & Mermaid SVG rendering (v0.4.0+)
+        let math_svg = engine
+            .dispatch(
+                "render_math_svg",
+                json!({ "expr": "E = mc^2", "display": true, "fg": "#222222", "font_size": 16.0 }),
+            )
+            .unwrap();
+        assert!(math_svg.as_str().unwrap().contains("<svg"));
+
+        let mermaid_svg = engine
+            .dispatch(
+                "render_mermaid_svg",
+                json!({ "source": "graph LR\n  A-->B", "dark": false }),
+            )
+            .unwrap();
+        assert!(mermaid_svg.as_str().unwrap().contains("<svg"));
+
+        // Foreground sync lifecycle toggle
         engine.set_foreground(true);
         engine.set_foreground(false);
 
-        let hits = engine
-            .dispatch("search", json!({ "query": "Systems" }))
+        // Enable local Vault Lock, seal on shutdown, verify locked guard, unlock and reopen
+        let vl = engine
+            .dispatch(
+                "enable_vault_lock",
+                json!({ "passphrase": "mobile-vault-pass" }),
+            )
             .unwrap();
-        assert_eq!(hits.as_array().unwrap().len(), 1);
-        assert_eq!(hits[0]["note_id"].as_str(), Some(nid.as_str()));
+        assert_eq!(vl["enabled"].as_bool(), Some(true));
+        shutdown_and_seal_engine(engine);
 
-        engine.shutdown();
+        assert!(is_vault_locked_dir(dir.path()));
+        assert_eq!(
+            MobileEngine::open(dir.path(), Arc::new(NoopEventSink)).err(),
+            Some("VAULT_LOCKED".to_string())
+        );
+
+        unlock_vault_dir(dir.path(), "mobile-vault-pass").unwrap();
+        let reopened = Arc::new(MobileEngine::open(dir.path(), Arc::new(NoopEventSink)).unwrap());
+        let check_note = reopened.dispatch("get_note", json!({ "id": nid })).unwrap();
+        assert_eq!(check_note["title"].as_str(), Some("Sample Table Note"));
+        shutdown_and_seal_engine(reopened);
     }
 }

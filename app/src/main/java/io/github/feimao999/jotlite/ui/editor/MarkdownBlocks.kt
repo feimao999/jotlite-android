@@ -2,11 +2,11 @@ package io.github.feimao999.jotlite.ui.editor
 
 /**
  * Pure-Kotlin lossless block parser for GFM + Joplin Markdown (`==highlight==`, `++underline++`,
- * `<br>`, standalone `&nbsp;`, `* * *`, GFM tables, task lists, code fences, and `:/<32-hex>` images).
+ * `^sup^`, `~sub~`, `[[WikiLink]]`, `$$LaTeX$$`, ```` ```mermaid ````, `[^footnote]`,
+ * `<br>`, standalone `&nbsp;`, `* * *`, GFM tables, task lists, code fences, and `:/<32-hex>` images/attachments).
  *
  * Every parsed block retains its exact `[startLine, endLine]` range in the original Markdown so
- * targeted edits (toggling a task checkbox, editing/inserting/deleting a table row via card sheet,
- * or editing a single visual block) only rewrite that block's lines without disturbing the rest of the document.
+ * targeted edits only rewrite that block's lines without disturbing the rest of the document.
  */
 sealed interface MdBlock {
     val startLine: Int
@@ -74,6 +74,19 @@ sealed interface MdBlock {
         val code: String,
     ) : MdBlock
 
+    data class MathBlock(
+        override val startLine: Int,
+        override val endLine: Int,
+        val latex: String,
+    ) : MdBlock
+
+    data class FootnoteDef(
+        override val startLine: Int,
+        override val endLine: Int,
+        val label: String,
+        val rawInline: String,
+    ) : MdBlock
+
     data class ImageAttachment(
         override val startLine: Int,
         override val endLine: Int,
@@ -91,6 +104,13 @@ sealed interface MdBlock {
     ) : MdBlock
 }
 
+data class TocHeading(
+    val blockIndex: Int,
+    val startLine: Int,
+    val level: Int,
+    val titlePlain: String,
+)
+
 enum class TableAlign { LEFT, CENTER, RIGHT }
 
 object MarkdownBlocks {
@@ -102,11 +122,14 @@ object MarkdownBlocks {
     private val bulletRegex = Regex("""^(\s*)([-*+])\s+(.*)$""")
     private val orderedRegex = Regex("""^(\s*)(\d+\.)\s+(.*)$""")
     private val fenceOpenRegex = Regex("""^\s*(`{3,}|~{3,})\s*([^\s`~]*).*$""")
+    private val singleLineMathRegex = Regex("""^\s*\$\$(.+)\$\$\s*$""")
+    private val mathBlockFenceRegex = Regex("""^\s*\$\$\s*$""")
+    private val footnoteDefRegex = Regex("""^\[\^([^\]]+)]:\s*(.*)$""")
     private val mdImageLineRegex = Regex("""^\s*!\[([^\]]*)]\(\s*([^\s)]+)(?:\s+"[^"]*")?\s*\)\s*$""")
     private val htmlImgLineRegex = Regex("""^\s*<img\b[^>]*\bsrc=["']([^"']+)["'][^>]*>\s*$""", RegexOption.IGNORE_CASE)
     private val htmlAltAttrRegex = Regex("""\balt=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
     private val tableDelimiterCellRegex = Regex("""^:?-{2,}:?$""")
-    private val joplinIdRegex = Regex("""^(?::/|jot://)?([0-9a-fA-F]{32})$""")
+    private val joplinIdRegex = Regex("""^(?::/|jot://)?([0-9a-fA-F]{32})(?:#.*)?$""")
 
     fun parse(markdown: String): List<MdBlock> {
         val normalized = markdown.replace("\r\n", "\n")
@@ -124,14 +147,38 @@ object MarkdownBlocks {
                 continue
             }
 
-            // 2. Standalone &nbsp; blank line spacer (preserves Joplin blank spacer paragraphs)
+            // 2. Standalone &nbsp; blank line spacer
             if (nbspLineRegex.matches(line)) {
                 blocks.add(MdBlock.BlankSpacer(i, i, line))
                 i++
                 continue
             }
 
-            // 3. Fenced code block
+            // 3. Display Math Block: `$$ expr $$` or multi-line `$$\n...\n$$`
+            val singleMath = singleLineMathRegex.matchEntire(line)
+            if (singleMath != null && !trimmed.startsWith("$$$$")) {
+                blocks.add(MdBlock.MathBlock(i, i, singleMath.groupValues[1].trim()))
+                i++
+                continue
+            }
+            if (mathBlockFenceRegex.matches(line)) {
+                val start = i
+                i++
+                val mathLines = ArrayList<String>()
+                while (i < lines.size) {
+                    if (mathBlockFenceRegex.matches(lines[i])) {
+                        i++
+                        break
+                    }
+                    mathLines.add(lines[i])
+                    i++
+                }
+                val end = (i - 1).coerceAtLeast(start)
+                blocks.add(MdBlock.MathBlock(start, end, mathLines.joinToString("\n").trim()))
+                continue
+            }
+
+            // 4. Fenced code block (including ```math / ```latex / ```mermaid)
             val fenceMatch = fenceOpenRegex.matchEntire(line)
             if (fenceMatch != null) {
                 val fenceChars = fenceMatch.groupValues[1]
@@ -148,11 +195,16 @@ object MarkdownBlocks {
                     i++
                 }
                 val end = (i - 1).coerceAtLeast(start)
-                blocks.add(MdBlock.CodeBlock(start, end, lang, codeLines.joinToString("\n")))
+                val joined = codeLines.joinToString("\n")
+                if (lang.equals("math", ignoreCase = true) || lang.equals("latex", ignoreCase = true) || lang.equals("katex", ignoreCase = true)) {
+                    blocks.add(MdBlock.MathBlock(start, end, joined.trim()))
+                } else {
+                    blocks.add(MdBlock.CodeBlock(start, end, lang, joined))
+                }
                 continue
             }
 
-            // 4. GFM Table (header row + delimiter row `| --- | --- |`)
+            // 5. GFM Table (header row + delimiter row `| --- | --- |`)
             if (looksLikeTableRow(line) && i + 1 < lines.size && isTableDelimiterRow(lines[i + 1])) {
                 val start = i
                 val headers = splitTableCells(lines[i])
@@ -180,14 +232,14 @@ object MarkdownBlocks {
                 continue
             }
 
-            // 5. Horizontal Rule (`---`, `* * *`, `***`, `___`)
+            // 6. Horizontal Rule (`---`, `* * *`, `***`, `___`)
             if (hrRegex.matches(line)) {
                 blocks.add(MdBlock.HorizontalRule(i, i, line))
                 i++
                 continue
             }
 
-            // 6. Heading
+            // 7. Heading
             val hMatch = headingRegex.matchEntire(trimmed)
             if (hMatch != null) {
                 blocks.add(
@@ -202,7 +254,22 @@ object MarkdownBlocks {
                 continue
             }
 
-            // 7. Standalone Image line (`![alt](:/id)` or `<img src=":/id"/>`)
+            // 8. Footnote definition `[^1]: ...`
+            val fnMatch = footnoteDefRegex.matchEntire(trimmed)
+            if (fnMatch != null) {
+                blocks.add(
+                    MdBlock.FootnoteDef(
+                        startLine = i,
+                        endLine = i,
+                        label = fnMatch.groupValues[1],
+                        rawInline = fnMatch.groupValues[2],
+                    ),
+                )
+                i++
+                continue
+            }
+
+            // 9. Standalone Image line (`![alt](:/id)` or `<img src=":/id"/>`)
             val mdImg = mdImageLineRegex.matchEntire(line)
             if (mdImg != null) {
                 val alt = mdImg.groupValues[1]
@@ -220,7 +287,7 @@ object MarkdownBlocks {
                 continue
             }
 
-            // 8. Task list item (`- [ ]` / `- [x]`)
+            // 10. Task list item (`- [ ]` / `- [x]`)
             val taskMatch = taskRegex.matchEntire(line)
             if (taskMatch != null) {
                 val indent = taskMatch.groupValues[1].length / 2
@@ -230,7 +297,7 @@ object MarkdownBlocks {
                 continue
             }
 
-            // 9. Bullet list item
+            // 11. Bullet list item
             val bulletMatch = bulletRegex.matchEntire(line)
             if (bulletMatch != null) {
                 val indent = bulletMatch.groupValues[1].length / 2
@@ -240,7 +307,7 @@ object MarkdownBlocks {
                 continue
             }
 
-            // 10. Ordered list item
+            // 12. Ordered list item
             val ordMatch = orderedRegex.matchEntire(line)
             if (ordMatch != null) {
                 val indent = ordMatch.groupValues[1].length / 2
@@ -257,7 +324,7 @@ object MarkdownBlocks {
                 continue
             }
 
-            // 11. Blockquote (`> ...`)
+            // 13. Blockquote (`> ...`)
             if (trimmed.startsWith(">")) {
                 val start = i
                 val qLines = ArrayList<String>()
@@ -269,7 +336,7 @@ object MarkdownBlocks {
                 continue
             }
 
-            // 12. Paragraph (coalesce consecutive plain text lines until blank or structural line)
+            // 14. Paragraph (coalesce consecutive plain text lines until blank or structural line)
             val start = i
             val pLines = ArrayList<String>()
             pLines.add(line)
@@ -279,9 +346,12 @@ object MarkdownBlocks {
                 val nextTrim = next.trim()
                 if (nextTrim.isEmpty() ||
                     nbspLineRegex.matches(next) ||
+                    singleLineMathRegex.matches(next) ||
+                    mathBlockFenceRegex.matches(next) ||
                     fenceOpenRegex.matches(next) ||
                     hrRegex.matches(next) ||
                     headingRegex.matches(nextTrim) ||
+                    footnoteDefRegex.matches(nextTrim) ||
                     mdImageLineRegex.matches(next) ||
                     htmlImgLineRegex.matches(next) ||
                     taskRegex.matches(next) ||
@@ -299,6 +369,19 @@ object MarkdownBlocks {
         }
 
         return blocks
+    }
+
+    fun extractTocHeadings(blocks: List<MdBlock>): List<TocHeading> {
+        val out = ArrayList<TocHeading>()
+        blocks.forEachIndexed { idx, block ->
+            if (block is MdBlock.Heading) {
+                val plain = RichSpanCodec.decodeInline(block.rawInline).plainText.trim()
+                if (plain.isNotEmpty()) {
+                    out.add(TocHeading(blockIndex = idx, startLine = block.startLine, level = block.level, titlePlain = plain))
+                }
+            }
+        }
+        return out
     }
 
     fun extractResourceId(target: String): String? {
@@ -374,7 +457,6 @@ object MarkdownBlocks {
         val normalized = editableText
             .replace("\r\n", "\n")
             .trim()
-        // Escape bare `|` that isn't already `\|`
         val escapedPipes = buildString(normalized.length + 4) {
             for (idx in normalized.indices) {
                 val ch = normalized[idx]
